@@ -73,5 +73,13 @@
     });
   }
 
+  // chapter and transcript times jump there
+  document.querySelectorAll('[data-at]').forEach(b => b.addEventListener('click', () => {
+    if (!cur && items[0]) select(items[0], false);
+    const at = +b.dataset.at;
+    const go = () => { audio.currentTime = at; audio.play().catch(() => {}); paint(); };
+    if (audio.readyState >= 1) go(); else { audio.addEventListener('loadedmetadata', go, { once: true }); audio.load(); }
+  }));
+
   if (bar.hasAttribute('data-preselect') && items[0]) select(items[0], false);
 })();

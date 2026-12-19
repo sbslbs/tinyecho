@@ -10,7 +10,9 @@ Early and changing. See [CHANGELOG.md](CHANGELOG.md) for what's new in each vers
 
 ## Features
 
-- **Shows and episodes:** one or more shows, each with its own feed. Episodes have show notes, numbers, seasons, trailers and bonus episodes
+- **Shows and episodes:** one or more shows, each with its own feed. Episodes have show notes (with a little Markdown), numbers, seasons, trailers and bonus episodes, their own artwork if you like
+- **Chapters and transcripts:** chapters as simple "12:34 Title" lines, transcripts as .vtt or .srt files. Apps show both; the episode page lets listeners jump to any chapter or line
+- **Faster updates:** after publishing, tinyecho tells WebSub and the Podcast Index, so supporting apps show new episodes within minutes
 - **Big uploads:** audio is uploaded in small pieces, so hour-long episodes get past your host's upload limit. The length is read in the browser
 - **Scheduling:** set a date in the future and the episode appears on its own. No cron job needed
 - **A feed apps accept:** Apple Podcasts tags, Podcasting 2.0 tags (`podcast:guid`, `podcast:locked`, episode and season), and a reminder of what Apple and Spotify still need before you submit
@@ -18,10 +20,13 @@ Early and changing. See [CHANGELOG.md](CHANGELOG.md) for what's new in each vers
 - **People:** hosts, guests and crew with pictures, on your pages and (via Podcasting 2.0 `podcast:person`) in apps that support it
 - **Public pages:** a page for each show (with Episodes and About tabs) and each episode, with a player that keeps playing while you browse
 - **Your look:** highlight, background and text colors and a type style per show, used on the pages, the follow page and the player
+- **Support links:** Ko-fi, Patreon or your shop, on the pages and in the feed
+- **Search friendly:** short descriptions, banners, link previews and structured data for search engines
 - **Follow page:** one link with buttons for Apple Podcasts, Spotify, YouTube, Overcast, Pocket Casts and AntennaPod, and the feed to copy
 - **Embeddable player:** paste one line into any website to play your newest episodes or a single one
 - **Your own website:** every show has an `episodes.json` with everything a website needs to list its episodes
 - **Download stats:** counted once per listener, episode and day: apps, devices, time of day and, optionally, country and region. No IP addresses are stored
+- **On your phone:** add the admin area to your home screen and it opens like an app
 - **One-click updates:** installs new releases from GitHub, with automatic backups and a way back
 
 ## Requirements
@@ -55,6 +60,7 @@ For a show with the short name `myshow`:
 | `/myshow/embed` | Player for other websites: newest episodes |
 | `/myshow/embed/EPISODE` | Player for one episode |
 | `/myshow/episodes.json` | Episodes for your own website (CORS enabled) |
+| `/myshow/chapters/ID.json` | An episode's chapters (Podcasting 2.0 JSON) |
 | `/myshow/EPISODE` | An episode's page |
 | `/myshow/play/ID.mp3` | Counts a download and forwards to the audio file |
 
@@ -90,7 +96,7 @@ for (const ep of episodes) {
 
 ## Scheduled tasks (cron)
 
-Not needed: scheduled episodes appear on their own. A daily cron job tidies up unfinished uploads, updates the location database once a month (if you use it) and, if you turn on automatic updates, installs new versions. **Settings → Scheduled tasks** shows the URL:
+Not needed: scheduled episodes appear on their own. A cron job (hourly or daily) tells WebSub and the Podcast Index when a scheduled episode went live (otherwise that happens on your next visit to the admin area), tidies up unfinished uploads, updates the location database once a month (if you use it) and, if you turn on automatic updates, installs new versions. **Settings → Scheduled tasks** shows the URL:
 
 ```
 wget -q -O - "https://YOUR-DOMAIN/cron.php?key=YOUR_CRON_KEY"
@@ -126,6 +132,6 @@ If your host can run PHP directly: `php /path/to/tinyecho/cron.php`
 | `lib.php` | Storage, feed, uploads, stats and update logic |
 | `geo.php` | Location lookup (a small reader for the DB-IP database) |
 | `.htaccess` | Sends every address to `index.php` |
-| `assets/` | Styles, admin script, player, icon |
+| `assets/` | Styles, admin script, player, logo, icons |
 | `data/` | Your settings, shows, episodes, stats, the location database and update backups. Created on first run and blocked from web access |
-| `media/` | Audio and cover art, served directly. Created on first run; scripts can't run there |
+| `media/` | Audio, images and transcripts, served directly. Created on first run; scripts can't run there |

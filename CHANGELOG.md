@@ -2,6 +2,23 @@
 
 All notable changes to tinyecho. Versions follow `MAJOR.MINOR.PATCH`; while the major version is 0, anything can still change.
 
+## 0.3.0 · 2026-12-20
+
+- New logo: "tiny" in the highlight color, the echo thinning out letter by letter
+- The admin area can be added to your phone's home screen like an app
+- Show notes and descriptions understand a little Markdown: **bold**, *italic*, [links](…), lists and headings. Plain text works as before
+- Chapters: one line per chapter ("12:34 Title"). Apps show them as chapters, the episode page as a list to jump to, and the show notes get them as timestamps
+- Transcripts: upload a .vtt or .srt file. Apple Podcasts and other apps can show it, and the episode page shows it with times to jump to
+- Episode image: its own artwork per episode, if you like
+- Shows: a short description (for search results, shared links, the start and follow page), a banner at the top of the show page, and an icon for browser tabs and home screens
+- Support links (Ko-fi, Patreon …) on the show and episode pages and in the feed
+- Language is now a list to choose from
+- Owner email can be hidden in the feed once Apple and Spotify have confirmed the show
+- Advanced: switch the lock off for a move, hide the show from directories, mark it as finished, add an ownership code, and forward the feed after a move
+- New episodes reach apps faster: tinyecho tells WebSub and the Podcast Index right after publishing (scheduled ones on the next visit to the admin area or with the cron job)
+- Search engines and shared links: structured data for shows and episodes, better previews with banner or episode image
+- Start page: a description and an icon
+
 ## 0.2.0 · 2026-12-20
 
 - People: hosts, guests and crew with picture, role and link. Hosts appear on every episode, guests on the episodes you pick. They show on the public pages and, in apps that support it, in the feed (podcast:person)

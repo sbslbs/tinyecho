@@ -69,6 +69,7 @@ if (!$in) {
     exit;
 }
 cleanup_retired($s);
+if (($_GET['a'] ?? '') === '' && $_SERVER['REQUEST_METHOD'] === 'GET') { try { ping_due($s); } catch (Throwable) {} }   // scheduled episodes that went live since the last visit
 
 /* ---------- chunked audio upload (JSON) ---------- */
 if (($_GET['a'] ?? '') === 'chunk') {
@@ -101,17 +102,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $id = (string)$_POST['id'];
                 $e = $s['episodes'][$id] ?? throw new RuntimeException('Episode not found.');
                 mutate(function (array &$s) use ($id) { unset($s['episodes'][$id]); });
-                if (is_array($e['audio'])) delete_media($s['shows'][$e['show']], $e['audio']['file']);
+                $esh = $s['shows'][$e['show']];
+                if (is_array($e['audio'])) delete_media($esh, $e['audio']['file']);
+                if ($e['image'] !== '') delete_media($esh, $e['image']);
+                if (is_array($e['transcript'])) delete_media($esh, $e['transcript']['file']);
                 go('p=show&id=' . $e['show'], 'Episode deleted.');
             case 'settings':
                 $tz = str_clean($_POST['timezone'] ?? '', 64);
                 if ($tz !== '' && !in_array($tz, timezone_identifiers_list(), true)) throw new RuntimeException('Unknown timezone. Use a name like Europe/Lisbon.');
-                mutate(function (array &$s) use ($tz) {
+                $icon = $s['settings']['siteIcon']; $oldIcon = ''; $warn = '';
+                if (($_FILES['siteIcon']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) { $oldIcon = $icon; [$icon, $warn] = save_cover($_FILES['siteIcon'], ['id' => '_site'], 'icon'); }
+                elseif (!empty($_POST['siteIconRemove'])) { $oldIcon = $icon; $icon = ''; }
+                mutate(function (array &$s) use ($tz, $icon) {
+                    $s['settings']['siteIcon'] = $icon;
+                    $s['settings']['siteDescription'] = str_clean($_POST['siteDescription'] ?? '', 1000);
                     $s['settings']['siteTitle'] = str_clean($_POST['siteTitle'] ?? '', 80);
                     $s['settings']['listShows'] = !empty($_POST['listShows']);
                     $s['settings']['timezone'] = $tz;
                 });
-                go('p=settings', 'Saved.');
+                if ($oldIcon !== '') delete_media(['id' => '_site'], $oldIcon);
+                go('p=settings', $warn !== '' ? 'Saved. ' . $warn : 'Saved.', $warn !== '');
             case 'password':
                 if (!password_verify((string)($_POST['old'] ?? ''), $s['auth']['hash'])) throw new RuntimeException('Your current password is not right.');
                 $new = (string)($_POST['new'] ?? '');
@@ -183,7 +193,9 @@ function save_show_form(array $s): never {
     $email = str_clean($_POST['ownerEmail'] ?? '', 120);
     if ($email !== '' && !filter_var($email, FILTER_VALIDATE_EMAIL)) throw new RuntimeException('The owner email doesn\'t look right.');
     $lang = str_clean($_POST['language'] ?? 'en', 12);
-    if (!preg_match('/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/', $lang)) throw new RuntimeException('Language should be a code like en, de or en-GB.');
+    if (!preg_match('/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/', $lang)) throw new RuntimeException('Pick a language from the list.');
+    $funding = [];
+    foreach ([1, 2] as $i) { $u = clean_url($_POST["fundUrl$i"] ?? ''); if ($u !== '') $funding[] = ['url' => $u, 'label' => str_clean($_POST["fundLabel$i"] ?? '', 60)]; }
     [$cat, $sub] = split_category((string)($_POST['category'] ?? ''));
     $more = [];
     foreach ([(string)($_POST['category2'] ?? ''), (string)($_POST['category3'] ?? '')] as $c) {
@@ -200,20 +212,38 @@ function save_show_form(array $s): never {
         'accent' => clean_color($_POST['accent'] ?? '', '#3D5AFE'), 'categories' => $more,
         'bg' => $custom ? clean_color($_POST['bg'] ?? '', '') : '', 'fg' => $custom ? clean_color($_POST['fg'] ?? '', '') : '',
         'font' => isset(FONTS[$_POST['font'] ?? '']) ? $_POST['font'] : 'sans', 'copyright' => str_clean($_POST['copyright'] ?? '', 200),
-        'newFeedUrl' => clean_url($_POST['newFeedUrl'] ?? ''),
+
+        'summary' => str_clean(str_replace("\n", ' ', (string)($_POST['summary'] ?? '')), 170), 'funding' => $funding,
+        'hideEmail' => !empty($_POST['hideEmail']),
         'links' => ['apple' => clean_url($_POST['apple'] ?? ''), 'spotify' => clean_url($_POST['spotify'] ?? ''), 'youtube' => clean_url($_POST['youtubeLink'] ?? '')],
     ]);
+    if (!empty($_POST['advanced'])) {   // only on the edit page; a new show keeps the defaults (locked, listed)
+        $sh = array_merge($sh, ['locked' => !empty($_POST['locked']), 'block' => !empty($_POST['block']), 'complete' => !empty($_POST['complete']),
+            'txt' => str_clean($_POST['txt'] ?? '', 500), 'newFeedUrl' => clean_url($_POST['newFeedUrl'] ?? ''), 'redirect' => !empty($_POST['redirect'])]);
+    }
     if ($sh['title'] === '') throw new RuntimeException('Give the show a title.');
     if ($isNew) { $sh['id'] = bin2hex(random_bytes(5)); $sh['created'] = time(); }
     if ($sh['guid'] === '') $sh['guid'] = podcast_guid(feed_url($sh));   // fixed from the first feed address on, even if the address changes later
-    $warn = '';
-    if (($_FILES['cover']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
-        [$file, $warn] = save_cover($_FILES['cover'], $sh);
-        if ($sh['cover'] !== '') delete_media($sh, $sh['cover']);
-        $sh['cover'] = $file;
+    $warns = []; $old = [];
+    foreach (['cover' => 'cover', 'banner' => 'banner', 'icon' => 'icon'] as $field => $kind) {
+        if (($_FILES[$field]['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            [$file, $w] = save_cover($_FILES[$field], $sh, $kind);
+            if ($w !== '') $warns[] = $w;
+            if ($sh[$field] !== '') $old[] = $sh[$field];
+            $sh[$field] = $file;
+        } elseif ($field !== 'cover' && !empty($_POST[$field . 'Remove']) && $sh[$field] !== '') { $old[] = $sh[$field]; $sh[$field] = ''; }
     }
     mutate(function (array &$s) use ($sh) { $s['shows'][$sh['id']] = $sh; });
-    go('p=show&id=' . $sh['id'], $warn !== '' ? 'Saved. ' . $warn : 'Saved.', $warn !== '');
+    foreach ($old as $f) delete_media($sh, $f);
+    if (!$isNew && show_episodes(load_state(), $sh['id'])) ping_and_mark($sh);
+    go('p=show&id=' . $sh['id'], $warns ? 'Saved. ' . implode(' ', $warns) : 'Saved.', (bool)$warns);
+}
+
+/** Tells WebSub and the Podcast Index that the feed changed. */
+function ping_and_mark(array $sh): void {
+    @set_time_limit(60);
+    ping_feed($sh);
+    mutate(function (array &$x) use ($sh) { if (isset($x['shows'][$sh['id']])) $x['shows'][$sh['id']]['pingedAt'] = time(); });
 }
 
 function save_person_form(array $s): never {
@@ -272,11 +302,20 @@ function save_episode_form(array $s): never {
         $d = parse_dur((string)($_POST['duration'] ?? ''));
         if ($d > 0) $e['audio']['duration'] = $d;
     }
+    $e['chapters'] = str_clean($_POST['chapters'] ?? '', 10000);
+    $olds = $old ? [$old] : [];
+    $warn = '';
+    if (($_FILES['image']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) { [$file, $warn] = save_cover($_FILES['image'], $sh, 'episode'); if ($e['image'] !== '') $olds[] = $e['image']; $e['image'] = $file; }
+    elseif (!empty($_POST['imageRemove']) && $e['image'] !== '') { $olds[] = $e['image']; $e['image'] = ''; }
+    if (($_FILES['transcript']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) { $t = save_transcript($_FILES['transcript'], $sh); if (is_array($e['transcript'])) $olds[] = $e['transcript']['file']; $e['transcript'] = $t; }
+    elseif (!empty($_POST['transcriptRemove']) && is_array($e['transcript'])) { $olds[] = $e['transcript']['file']; $e['transcript'] = null; }
     if ($e['status'] === 'published' && !is_array($e['audio'])) { $e['status'] = 'draft'; $note = 'Saved as a draft: add the audio file before publishing.'; }
     mutate(function (array &$s) use ($e) { $s['episodes'][$e['id']] = $e; });
-    if ($old) delete_media($sh, $old);
+    foreach ($olds as $f) delete_media($sh, $f);
+    if ($warn !== '') $note = 'Saved. ' . $warn;
+    if (is_live($e)) ping_and_mark($sh);
     if (isset($note)) go('p=episode&id=' . $e['id'], $note, true);
-    $msg = $e['status'] === 'draft' ? 'Draft saved.' : ((int)$e['publishAt'] > time() ? 'Scheduled for ' . date('j M Y, H:i', (int)$e['publishAt']) . '.' : 'Published. Podcast apps pick it up within a few hours.');
+    $msg = $e['status'] === 'draft' ? 'Draft saved.' : ((int)$e['publishAt'] > time() ? 'Scheduled for ' . date('j M Y, H:i', (int)$e['publishAt']) . '.' : 'Published. Apps that listen for updates see it within minutes, the rest within a few hours.');
     go('p=show&id=' . $showId, $msg);
 }
 
@@ -287,7 +326,8 @@ function head(string $title): void {
     header('Content-Type: text/html; charset=utf-8');
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
         . '<meta name="robots" content="noindex"><title>' . h($title) . '</title><link rel="stylesheet" href="' . h($v('assets/admin.css')) . '">'
-        . '<link rel="icon" href="' . h($v('assets/icon.svg')) . '" type="image/svg+xml"></head><body>';
+        . '<link rel="icon" href="' . h($v('assets/icon.svg')) . '" type="image/svg+xml"><link rel="apple-touch-icon" href="' . h($v('assets/icon-180.png')) . '">'
+        . '<link rel="manifest" href="' . h($v('assets/admin.webmanifest')) . '"><meta name="theme-color" content="#3D5AFE"><meta name="apple-mobile-web-app-title" content="tinyecho"></head><body>';
 }
 
 function foot(): void {
@@ -295,9 +335,11 @@ function foot(): void {
     echo '<script src="' . h($v) . '"></script></body></html>';
 }
 
-/** The echo fades out, letter by letter. A placeholder until there's a real logo. */
+/** The logo: "tiny" in the highlight color, the echo thinning out letter by letter (Roboto Flex outlines, assets/wordmark.svg). */
 function wordmark(): string {
-    return '<h1 class="wm" aria-label="tinyecho"><span>tiny</span><i>e</i><i>c</i><i>h</i><i>o</i></h1>';
+    static $svg = null;
+    $svg ??= trim((string)@file_get_contents(__DIR__ . '/assets/wordmark.svg'));
+    return '<h1 class="wm">' . ($svg !== '' ? $svg : 'tinyecho') . '</h1>';
 }
 
 function nav(string $cur): void {
@@ -322,6 +364,16 @@ function field(string $label, string $input, string $hint = ''): string {
 
 function inp(string $name, mixed $val, string $type = 'text', string $extra = ''): string {
     return '<input type="' . $type . '" name="' . $name . '" value="' . h($val) . '"' . $extra . '>';
+}
+
+const MD_HINT = 'Blank lines start a new paragraph. Also works: **bold**, *italic*, [link text](https://…), lists starting with - or 1., and ## for a heading.';
+
+function lang_select(string $val): string {
+    $list = LANGUAGES;
+    if (!isset($list[$val])) $list = [$val => $val] + $list;
+    $o = '';
+    foreach ($list as $code => $name) $o .= '<option value="' . h($code) . '"' . ($val === $code ? ' selected' : '') . '>' . h($name) . ' (' . h($code) . ')</option>';
+    return '<select name="language">' . $o . '</select>';
 }
 
 function cat_select(string $name, string $val, bool $optional): string {
@@ -432,17 +484,22 @@ elseif ($p === 'show-edit') {
             . field('Short name', inp('slug', $sh['slug'], 'text', ' required pattern="[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?" maxlength="60" data-slug' . ($isNew ? '' : ' data-locked')),
                 'Part of the feed address: ' . h(base_url()) . '<b data-slug-preview>' . h($sh['slug'] ?: 'name') . '</b>/feed' . ($isNew ? '' : '. <strong>Changing it changes the feed address</strong>, so podcast apps would lose the show.'))
             . field('Author', inp('author', $sh['author'], 'text', ' maxlength="200"'), 'Shown as the creator in podcast apps.')
-            . field('Description', '<textarea name="description" rows="6" maxlength="4000">' . h($sh['description']) . '</textarea>', 'Blank lines start a new paragraph; links become clickable.');
+            . field('Short description', inp('summary', $sh['summary'], 'text', ' maxlength="160" placeholder="One sentence about the show"'), 'Shown in search results, shared links, the start page and the follow page. Up to 160 characters.')
+            . field('Description', '<textarea name="description" rows="6" maxlength="4000">' . h($sh['description']) . '</textarea>', MD_HINT);
         $cover = $sh['cover'] ? '<img class="thumb" src="' . h(cover_url($sh)) . '" alt="">' : '';
-        echo field('Cover art', $cover . '<input type="file" name="cover" accept="image/jpeg,image/png">', 'Square JPEG or PNG, 1400 to 3000 px.') . '</fieldset>';
+        echo field('Cover art', $cover . '<input type="file" name="cover" accept="image/jpeg,image/png">', 'Square JPEG or PNG, 1400 to 3000 px.')
+            . '<div class="two">' . field('Banner', ($sh['banner'] ? '<img class="thumb wide" src="' . h(banner_url($sh)) . '" alt=""><span class="check"><input type="checkbox" name="bannerRemove" value="1"> Remove</span>' : '') . '<input type="file" name="banner" accept="image/jpeg,image/png">', 'Optional. Wide, 3:1, e.g. 1500 × 500 px. At the top of the show page and in shared links.')
+            . field('Icon', ($sh['icon'] ? '<img class="thumb small" src="' . h(media_url($sh, $sh['icon'])) . '" alt=""><span class="check"><input type="checkbox" name="iconRemove" value="1"> Remove</span>' : '') . '<input type="file" name="icon" accept="image/jpeg,image/png">', 'Optional. For browser tabs and home screens; square, 512 px. Without one, the cover is used.') . '</div>'
+            . '</fieldset>';
         echo '<fieldset><legend>For Apple and Spotify</legend>'
             . field('Owner name', inp('ownerName', $sh['ownerName'], 'text', ' maxlength="200"'), 'Not shown publicly in most apps. Leave empty to use the author.')
-            . field('Owner email', inp('ownerEmail', $sh['ownerEmail'], 'email', ' maxlength="120"'), 'Apple and Spotify send a code here to confirm the show is yours. It is visible in the feed.');
+            . field('Owner email', inp('ownerEmail', $sh['ownerEmail'], 'email', ' maxlength="120"'), 'Apple and Spotify send a code here to confirm the show is yours.')
+            . field('', '<span class="check"><input type="checkbox" name="hideEmail" value="1"' . ($sh['hideEmail'] ? ' checked' : '') . '> Hide the owner email in the feed</span>', 'Turn this on only after Apple and Spotify have confirmed the show, and turn it off again for a while if you add the show somewhere new.');
         $extra = array_values((array)$sh['categories']);
         echo field('Category', cat_select('category', $sh['category'], false), 'The main one. Apple only uses this one, also for its charts.')
             . '<div class="two">' . field('Second category', cat_select('category2', $extra[0] ?? '', true)) . field('Third category', cat_select('category3', $extra[1] ?? '', true)) . '</div>'
             . '<p class="muted small cat-note">Some apps (not Apple) also list the show under these.</p>'
-            . field('Language', inp('language', $sh['language'], 'text', ' maxlength="12" required'), 'A code like en, de or ja.')
+            . field('Language', lang_select($sh['language']))
             . '<div class="two">' . field('Order', '<select name="type"><option value="episodic"' . ($sh['type'] === 'episodic' ? ' selected' : '') . '>Episodic (newest first)</option><option value="serial"' . ($sh['type'] === 'serial' ? ' selected' : '') . '>Serial (in order, like a series)</option></select>')
             . field('Explicit', '<span class="check"><input type="checkbox" name="explicit" value="1"' . ($sh['explicit'] ? ' checked' : '') . '> Contains explicit content</span>') . '</div>'
             . field('Copyright', inp('copyright', $sh['copyright'], 'text', ' maxlength="200"'), 'Optional, e.g. © 2027 Your Name.')
@@ -461,7 +518,18 @@ elseif ($p === 'show-edit') {
             . '<div class="two" data-colors' . ($custom ? '' : ' hidden') . '>' . field('Background', inp('bg', $sh['bg'] ?: '#F4EFE6', 'color')) . field('Text', inp('fg', $sh['fg'] ?: '#1B1B1B', 'color')) . '</div>'
             . '<div class="preview" data-preview><span class="pv-title">' . h($sh['title'] ?: 'Show title') . '</span><span class="pv-text">Episode 12 · 48 min</span><span class="pv-btn">Follow</span></div>'
             . '</fieldset>';
-        if (!$isNew) echo '<details><summary>Moving the show elsewhere</summary>' . field('New feed address', inp('newFeedUrl', $sh['newFeedUrl'], 'url'), 'Only if the show moves to another host or address: podcast apps then switch to the new feed. Keep this feed online for a while after.') . '</details>';
+        $fund = array_values((array)$sh['funding']);
+        echo '<fieldset><legend>Support</legend><p class="muted small">Links where listeners can support the show (Ko-fi, Patreon, PayPal, your shop). They appear on the show and episode pages and, in apps that support it, next to the episodes.</p>';
+        foreach ([1, 2] as $i) echo '<div class="two">' . field($i === 1 ? 'Link' : 'Second link', inp("fundUrl$i", $fund[$i - 1]['url'] ?? '', 'url', ' placeholder="https://…"')) . field('Button text', inp("fundLabel$i", $fund[$i - 1]['label'] ?? '', 'text', ' maxlength="60" placeholder="Support the show"')) . '</div>';
+        echo '</fieldset>';
+        if (!$isNew) echo '<details' . ($sh['newFeedUrl'] || $sh['block'] || $sh['complete'] || !$sh['locked'] || $sh['txt'] ? ' open' : '') . '><summary>Advanced</summary><fieldset><input type="hidden" name="advanced" value="1">'
+            . field('Protection', '<span class="check"><input type="checkbox" name="locked" value="1"' . ($sh['locked'] ? ' checked' : '') . '> Don\'t let other hosts import this show</span>', 'Podcasting 2.0 lock. Turn it off only while you move the show to another host.')
+            . field('Directories', '<span class="check"><input type="checkbox" name="block" value="1"' . ($sh['block'] ? ' checked' : '') . '> Hide from podcast directories</span>', 'The feed still works for anyone who has the address, but Apple and others don\'t list it.')
+            . field('Finished', '<span class="check"><input type="checkbox" name="complete" value="1"' . ($sh['complete'] ? ' checked' : '') . '> This show won\'t get new episodes</span>')
+            . field('Ownership text', inp('txt', $sh['txt'], 'text', ' maxlength="500"'), 'Some services ask you to put a code in your feed to prove it\'s yours. Paste it here (podcast:txt).')
+            . field('New feed address', inp('newFeedUrl', $sh['newFeedUrl'], 'url'), 'Only if the show moves to another host or address: podcast apps then switch to the new feed.')
+            . field('', '<span class="check"><input type="checkbox" name="redirect" value="1"' . ($sh['redirect'] ? ' checked' : '') . '> Also forward this feed there (301)</span>', 'Turn this on once the new feed works, after a few weeks with the new address above.')
+            . '</fieldset></details>';
         echo '<div class="actions"><button class="primary">' . ($isNew ? 'Create show' : 'Save') . '</button><a class="btn" href="admin.php' . ($isNew ? '' : '?p=show&id=' . h($id)) . '">Cancel</a></div></form>';
         if (!$isNew && !show_episodes($s, $id, false)) echo form_open('show-delete', 'p=show-edit&id=' . $id) . inp('id', $id, 'hidden') . '<button class="danger" data-confirm="Delete this show and its cover art?">Delete show</button></form>';
     }
@@ -501,7 +569,7 @@ elseif ($p === 'episode') {
         echo '<p class="crumb"><a href="admin.php?p=show&id=' . h($showId) . '">← ' . h($sh['title']) . '</a></p><h2>' . ($isNew ? 'New episode' : h($e['title'])) . '</h2>';
         if (!$isNew && is_live($e)) echo '<p class="muted small">Live at <a href="' . h(episode_url($sh, $e)) . '" target="_blank">' . h(episode_url($sh, $e)) . '</a></p>'
             . '<details class="share"><summary>Embed this episode</summary>' . share_box('Player', 'Embed code for this episode', embed_code($sh, $e)) . '</details>';
-        echo form_open('episode', $isNew ? 'p=episode&show=' . $showId : 'p=episode&id=' . $id) . inp('id', $e['id'], 'hidden') . inp('show', $showId, 'hidden');
+        echo form_open('episode', $isNew ? 'p=episode&show=' . $showId : 'p=episode&id=' . $id, true) . inp('id', $e['id'], 'hidden') . inp('show', $showId, 'hidden');
         $audio = is_array($e['audio']) ? '<p class="current">Current file: ' . h($e['audio']['file']) . ' · ' . fmt_bytes((int)$e['audio']['size']) . ' · <a href="' . h(media_url($sh, $e['audio']['file'])) . '" target="_blank">listen</a></p>' : '';
         echo '<fieldset><legend>Audio</legend>' . $audio
             . '<div class="uploader" data-endpoint="admin.php?a=chunk" data-csrf="' . h(csrf()) . '"><input type="file" accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a" data-audio>'
@@ -512,7 +580,7 @@ elseif ($p === 'episode') {
         echo '<fieldset><legend>Episode</legend>'
             . field('Title', inp('title', $e['title'], 'text', ' required maxlength="250"' . ($isNew ? ' data-slug-from' : '')))
             . field('Address', inp('slug', $e['slug'], 'text', ' maxlength="60" pattern="[a-z0-9\-]*" data-slug' . ($isNew ? '' : ' data-locked')), h(show_url($sh)) . '<b data-slug-preview>' . h($e['slug'] ?: '…') . '</b>')
-            . field('Show notes', '<textarea name="description" rows="10" maxlength="20000">' . h($e['description']) . '</textarea>', 'Blank lines start a new paragraph; links become clickable.')
+            . field('Show notes', '<textarea name="description" rows="10" maxlength="20000">' . h($e['description']) . '</textarea>', MD_HINT)
             . '<div class="three">' . field('Number', inp('number', $e['number'], 'number', ' min="0"')) . field('Season', inp('season', $e['season'], 'number', ' min="0"'), 'Optional')
             . field('Type', '<select name="kind">' . implode('', array_map(fn($k, $n) => '<option value="' . $k . '"' . ($e['kind'] === $k ? ' selected' : '') . ">$n</option>", ['full', 'trailer', 'bonus'], ['Full episode', 'Trailer', 'Bonus'])) . '</select>') . '</div>'
             . field('Explicit', '<span class="check"><input type="checkbox" name="explicit" value="1"' . ($e['explicit'] ? ' checked' : '') . '> Contains explicit content</span>')
@@ -523,6 +591,12 @@ elseif ($p === 'episode') {
             foreach ($sh['people'] as $pp) echo '<label class="check"><input type="checkbox" name="people[]" value="' . h($pp['id']) . '"' . (in_array($pp['id'], $picked, true) ? ' checked' : '') . '> ' . h($pp['name']) . ' <span class="muted">' . h(PERSON_ROLES[$pp['role']][0] ?? '') . '</span></label>';
             echo '</div><p class="muted small"><a href="admin.php?p=person&show=' . h($sh['id']) . '">Add someone new</a> (save this episode first)</p></fieldset>';
         }
+        $trInfo = is_array($e['transcript']) ? '<p class="current">Current transcript: ' . h($e['transcript']['file']) . ' · <a href="' . h(media_url($sh, $e['transcript']['file'])) . '" target="_blank">open</a> <span class="check"><input type="checkbox" name="transcriptRemove" value="1"> Remove</span></p>' : '';
+        echo '<fieldset><legend>Chapters and transcript</legend>'
+            . field('Chapters', '<textarea name="chapters" rows="5" maxlength="10000" placeholder="0:00 Intro&#10;3:12 This week\'s pick&#10;41:05 Listener mail">' . h($e['chapters']) . '</textarea>', 'One per line: a time, then a title (a link at the end is optional). Apps show them as chapters, the episode page as a list to jump to, and the show notes get them as timestamps.')
+            . field('Transcript', $trInfo . '<input type="file" name="transcript" accept=".vtt,.srt,text/vtt">', 'A WebVTT (.vtt) or SubRip (.srt) file, e.g. from your editing app or a transcription tool. Apple Podcasts and other apps can show it; it also appears on the episode page.')
+            . field('Episode image', ($e['image'] ? '<img class="thumb" src="' . h(media_url($sh, $e['image'])) . '" alt=""><span class="check"><input type="checkbox" name="imageRemove" value="1"> Remove</span>' : '') . '<input type="file" name="image" accept="image/jpeg,image/png">', 'Optional. Its own square artwork, like the cover. Without one, apps show the cover.')
+            . '</fieldset>';
         echo '<fieldset><legend>Video</legend><p class="muted small">The video lives on YouTube or Spotify, not on your server. Links appear in the show notes and the video is embedded on the episode page.</p>'
             . field('YouTube video', inp('youtube', $e['youtube'], 'url', ' placeholder="https://youtu.be/…"'))
             . field('Spotify episode', inp('spotify', $e['spotify'], 'url', ' placeholder="https://open.spotify.com/episode/…"'), 'Upload the video in Spotify for Creators first; Spotify then shows it instead of the audio.')
@@ -604,8 +678,11 @@ elseif ($p === 'stats') {
 
 elseif ($p === 'settings') {
     echo '<h2>Settings</h2>';
-    echo '<section><h3>Start page</h3>' . form_open('settings', 'p=settings')
+    $si = site_icon_url($s);
+    echo '<section><h3>Start page</h3>' . form_open('settings', 'p=settings', true)
         . field('Title', inp('siteTitle', $s['settings']['siteTitle'], 'text', ' maxlength="80" placeholder="Podcasts"'), 'Shown on the start page of this address.')
+        . field('Description', '<textarea name="siteDescription" rows="3" maxlength="1000">' . h($s['settings']['siteDescription']) . '</textarea>', 'Optional. A few words under the title, also used by search engines.')
+        . field('Icon', ($si ? '<img class="thumb small" src="' . h($si) . '" alt=""><span class="check"><input type="checkbox" name="siteIconRemove" value="1"> Remove</span>' : '') . '<input type="file" name="siteIcon" accept="image/jpeg,image/png">', 'Optional. The browser tab icon of the start page; square, 512 px. Shows use their own icon or cover.')
         . field('Shows', '<span class="check"><input type="checkbox" name="listShows" value="1"' . ($s['settings']['listShows'] ? ' checked' : '') . '> List the shows on the start page</span>', 'Off: the start page only shows the title. Show pages and feeds work either way.')
         . field('Timezone', tz_select($s['settings']['timezone']), 'For publish dates, scheduling and listening times.')
         . '<div class="actions"><button class="primary">Save</button></div></form></section>';

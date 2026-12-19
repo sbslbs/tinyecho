@@ -9,4 +9,6 @@ RewriteRule ^ index.php [L,QSA]
 <IfModule mod_mime.c>
 AddType audio/mpeg .mp3
 AddType audio/mp4 .m4a
+AddType application/manifest+json .webmanifest
+AddType text/vtt .vtt
 </IfModule>

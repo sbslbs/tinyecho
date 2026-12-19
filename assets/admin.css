@@ -187,3 +187,10 @@ details.share p { margin: 6px 0 0; }
 .week span { font-size: .75rem; color: var(--muted); }
 .places details { margin: 0; }
 .tbl .pct { white-space: nowrap; }
+
+/* 0.3.0 */
+.wm svg { height: 22px; width: auto; display: block; color: var(--fg); }
+.login .wm svg { height: 44px; }
+.thumb.wide { width: 210px; height: 70px; }
+.thumb.small { width: 48px; height: 48px; }
+.field > span:empty { display: none; }
