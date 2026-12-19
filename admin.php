@@ -140,6 +140,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $res = restore_backup((string)($_POST['name'] ?? ''));
                 mutate(function (array &$x) use ($res) { $x['update']['log'][] = ['from' => $res['from'], 'to' => $res['to'], 'at' => time(), 'how' => 'restore']; $x['update']['cleaned'] = ''; });
                 go('p=settings#backups', 'Went back to ' . $res['to'] . '.');
+            case 'person': save_person_form($s); break;
+            case 'person-delete':
+                $sh = $s['shows'][(string)($_POST['show'] ?? '')] ?? throw new RuntimeException('Show not found.');
+                $pid = (string)($_POST['id'] ?? '');
+                $old = person_by_id($sh, $pid) ?? throw new RuntimeException('Person not found.');
+                mutate(function (array &$s) use ($sh, $pid) {
+                    $s['shows'][$sh['id']]['people'] = array_values(array_filter($s['shows'][$sh['id']]['people'], fn($p) => $p['id'] !== $pid));
+                    foreach ($s['episodes'] as &$e) if ($e['show'] === $sh['id']) $e['people'] = array_values(array_diff((array)$e['people'], [$pid]));
+                    unset($e);
+                });
+                if ($old['img'] !== '') delete_media($sh, $old['img']);
+                go('p=show&id=' . $sh['id'] . '#people', 'Removed ' . $old['name'] . '.');
+            case 'geo-update':
+                require_once __DIR__ . '/geo.php';
+                try { $month = geo_update(); } catch (Throwable $e) { mutate(function (array &$x) use ($e) { $x['geo']['error'] = $e->getMessage(); }); throw $e; }
+                mutate(function (array &$x) use ($month) { $x['geo'] = ['month' => $month, 'at' => time(), 'error' => '']; });
+                go('p=stats#places', 'Location database installed. New downloads now show where listeners are.');
+            case 'geo-remove':
+                require_once __DIR__ . '/geo.php';
+                geo_remove();
+                mutate(function (array &$x) { $x['geo'] = ['month' => '', 'at' => 0, 'error' => '']; });
+                go('p=stats#places', 'Location database removed. Countries already counted stay in the stats.');
             case 'backup-delete':
                 delete_backup((string)($_POST['name'] ?? ''));
                 go('p=settings#backups', 'Backup deleted.');
@@ -163,12 +185,21 @@ function save_show_form(array $s): never {
     $lang = str_clean($_POST['language'] ?? 'en', 12);
     if (!preg_match('/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/', $lang)) throw new RuntimeException('Language should be a code like en, de or en-GB.');
     [$cat, $sub] = split_category((string)($_POST['category'] ?? ''));
+    $more = [];
+    foreach ([(string)($_POST['category2'] ?? ''), (string)($_POST['category3'] ?? '')] as $c) {
+        if ($c === '') continue;
+        [$c1, $c2] = split_category($c);
+        $more[] = $c2 !== '' ? "$c1 > $c2" : $c1;
+    }
+    $custom = !empty($_POST['customColors']);
     $sh = array_merge($sh, [
         'slug' => $slug, 'title' => str_clean($_POST['title'] ?? '', 200), 'author' => str_clean($_POST['author'] ?? '', 200),
         'ownerName' => str_clean($_POST['ownerName'] ?? '', 200), 'ownerEmail' => $email, 'description' => str_clean($_POST['description'] ?? '', 4000),
         'language' => $lang, 'category' => $sub !== '' ? "$cat > $sub" : $cat, 'explicit' => !empty($_POST['explicit']),
         'type' => ($_POST['type'] ?? '') === 'serial' ? 'serial' : 'episodic', 'website' => clean_url($_POST['website'] ?? ''),
-        'accent' => clean_color($_POST['accent'] ?? '', '#3D5AFE'), 'copyright' => str_clean($_POST['copyright'] ?? '', 200),
+        'accent' => clean_color($_POST['accent'] ?? '', '#3D5AFE'), 'categories' => $more,
+        'bg' => $custom ? clean_color($_POST['bg'] ?? '', '') : '', 'fg' => $custom ? clean_color($_POST['fg'] ?? '', '') : '',
+        'font' => isset(FONTS[$_POST['font'] ?? '']) ? $_POST['font'] : 'sans', 'copyright' => str_clean($_POST['copyright'] ?? '', 200),
         'newFeedUrl' => clean_url($_POST['newFeedUrl'] ?? ''),
         'links' => ['apple' => clean_url($_POST['apple'] ?? ''), 'spotify' => clean_url($_POST['spotify'] ?? ''), 'youtube' => clean_url($_POST['youtubeLink'] ?? '')],
     ]);
@@ -183,6 +214,27 @@ function save_show_form(array $s): never {
     }
     mutate(function (array &$s) use ($sh) { $s['shows'][$sh['id']] = $sh; });
     go('p=show&id=' . $sh['id'], $warn !== '' ? 'Saved. ' . $warn : 'Saved.', $warn !== '');
+}
+
+function save_person_form(array $s): never {
+    $sh = $s['shows'][(string)($_POST['show'] ?? '')] ?? throw new RuntimeException('Show not found.');
+    $pid = (string)($_POST['id'] ?? '');
+    $p = $pid !== '' ? (person_by_id($sh, $pid) ?? throw new RuntimeException('Person not found.')) : ['id' => bin2hex(random_bytes(4)), 'name' => '', 'role' => 'host', 'img' => '', 'href' => ''];
+    $p['name'] = str_clean($_POST['name'] ?? '', 120);
+    if ($p['name'] === '') throw new RuntimeException('Enter a name.');
+    $p['role'] = isset(PERSON_ROLES[$_POST['role'] ?? '']) ? $_POST['role'] : 'host';
+    $p['href'] = clean_url($_POST['href'] ?? '');
+    $old = '';
+    if (($_FILES['img']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) { [$file] = save_cover($_FILES['img'], $sh, 'person'); $old = $p['img']; $p['img'] = $file; }
+    elseif (!empty($_POST['imgRemove'])) { $old = $p['img']; $p['img'] = ''; }
+    mutate(function (array &$s) use ($sh, $p) {
+        $list = &$s['shows'][$sh['id']]['people'];
+        $i = array_search($p['id'], array_column($list, 'id'), true);
+        if ($i === false) $list[] = $p; else $list[$i] = $p;
+        unset($list);
+    });
+    if ($old !== '') delete_media($sh, $old);
+    go('p=show&id=' . $sh['id'] . '#people', 'Saved ' . $p['name'] . '.');
 }
 
 function save_episode_form(array $s): never {
@@ -207,6 +259,7 @@ function save_episode_form(array $s): never {
         'kind' => in_array($_POST['kind'] ?? '', ['full', 'trailer', 'bonus'], true) ? $_POST['kind'] : 'full',
         'explicit' => !empty($_POST['explicit']), 'youtube' => clean_url($_POST['youtube'] ?? ''), 'spotify' => clean_url($_POST['spotify'] ?? ''),
         'status' => ($_POST['status'] ?? '') === 'published' ? 'published' : 'draft', 'publishAt' => (int)$ts, 'updated' => time(),
+        'people' => array_values(array_intersect(array_column($sh['people'], 'id'), (array)($_POST['people'] ?? []))),
     ]);
     $old = null;
     $token = (string)($_POST['upload'] ?? '');
@@ -271,6 +324,34 @@ function inp(string $name, mixed $val, string $type = 'text', string $extra = ''
     return '<input type="' . $type . '" name="' . $name . '" value="' . h($val) . '"' . $extra . '>';
 }
 
+function cat_select(string $name, string $val, bool $optional): string {
+    $o = $optional ? '<option value="">None</option>' : '';
+    foreach (APPLE_CATEGORIES as $main => $subs) {
+        $o .= '<option' . ($val === $main ? ' selected' : '') . '>' . h($main) . '</option>';
+        foreach ($subs as $sub) $o .= '<option value="' . h("$main > $sub") . '"' . ($val === "$main > $sub" ? ' selected' : '') . '>&nbsp;&nbsp;' . h("$main › $sub") . '</option>';
+    }
+    return '<select name="' . $name . '">' . $o . '</select>';
+}
+
+function tz_select(string $val): string {
+    $o = '<option value="">Server default (' . h(ini_get('date.timezone') ?: 'UTC') . ')</option>';
+    $groups = [];
+    foreach (timezone_identifiers_list() as $tz) { [$region] = explode('/', $tz, 2); $groups[str_contains($tz, '/') ? $region : 'Other'][] = $tz; }
+    foreach ($groups as $g => $list) {
+        $o .= '<optgroup label="' . h($g) . '">';
+        foreach ($list as $tz) {
+            $off = (new DateTime('now', new DateTimeZone($tz)))->format('P');
+            $o .= '<option value="' . h($tz) . '"' . ($val === $tz ? ' selected' : '') . '>' . h(str_replace(['_', '/'], [' ', ' / '], $tz)) . ' (UTC' . $off . ')</option>';
+        }
+        $o .= '</optgroup>';
+    }
+    return '<select name="timezone">' . $o . '</select>';
+}
+
+function share_box(string $label, string $value, string $copy = ''): string {
+    return '<div class="feedbox"><span>' . $label . '</span><code>' . h($value) . '</code><button type="button" class="btn small" data-copy="' . h($copy ?: $value) . '">Copy</button></div>';
+}
+
 function ep_state(array $e): array {
     if ($e['status'] !== 'published') return ['Draft', 'draft'];
     if ((int)$e['publishAt'] > time()) return ['Scheduled', 'sched'];
@@ -312,6 +393,9 @@ elseif ($p === 'show') {
         if ($probs) echo '<p class="flash bad">Before you submit the feed to Apple or Spotify, the show needs ' . h(implode(', ', $probs)) . '.</p>';
         echo '<div class="feedbox"><span>RSS feed</span><code>' . h(feed_url($sh)) . '</code><button type="button" class="btn small" data-copy="' . h(feed_url($sh)) . '">Copy</button></div>'
             . '<p class="muted small">This is the address you submit to Apple Podcasts and Spotify. For your own website: <a href="' . h(show_url($sh)) . 'episodes.json" target="_blank">episodes.json</a></p>';
+        echo '<details class="share"><summary>Share and embed</summary>'
+            . share_box('Follow page', show_url($sh) . 'follow') . '<p class="muted small">One page with buttons for all podcast apps. Good for your bio or a QR code.</p>'
+            . share_box('Player', 'Embed code for the newest episodes', embed_code($sh)) . '<p class="muted small">Paste it into your website. Each episode also has its own embed code.</p></details>';
         echo '<div class="row"><h3>Episodes</h3><a class="btn primary" href="admin.php?p=episode&show=' . h($sh['id']) . '">New episode</a></div>';
         if (!$eps) echo '<div class="empty"><p>No episodes yet.</p></div>';
         echo '<ul class="eplist">';
@@ -323,6 +407,15 @@ elseif ($p === 'show') {
                 . '<span class="num">' . (int)($dl[$e['id']] ?? 0) . '<small> downloads</small></span></a></li>';
         }
         echo '</ul>';
+        echo '<div class="row" id="people"><h3>People</h3><a class="btn" href="admin.php?p=person&show=' . h($sh['id']) . '">Add person</a></div>';
+        if (!$sh['people']) echo '<div class="empty"><p>Hosts, guests and everyone else who makes the show. Hosts appear on every episode; you pick guests per episode. Apps that support it show their names and pictures.</p></div>';
+        else {
+            echo '<ul class="people">';
+            foreach ($sh['people'] as $pp) echo '<li><a href="admin.php?p=person&show=' . h($sh['id']) . '&id=' . h($pp['id']) . '">'
+                . ($pp['img'] ? '<img src="' . h(person_img($sh, $pp)) . '" alt="">' : '<span class="avatar">' . h(mb_strtoupper(mb_substr($pp['name'], 0, 1))) . '</span>')
+                . '<b>' . h($pp['name']) . '</b><span class="muted">' . h(PERSON_ROLES[$pp['role']][0] ?? 'Host') . '</span></a></li>';
+            echo '</ul>';
+        }
     }
 }
 
@@ -345,12 +438,10 @@ elseif ($p === 'show-edit') {
         echo '<fieldset><legend>For Apple and Spotify</legend>'
             . field('Owner name', inp('ownerName', $sh['ownerName'], 'text', ' maxlength="200"'), 'Not shown publicly in most apps. Leave empty to use the author.')
             . field('Owner email', inp('ownerEmail', $sh['ownerEmail'], 'email', ' maxlength="120"'), 'Apple and Spotify send a code here to confirm the show is yours. It is visible in the feed.');
-        $opts = '';
-        foreach (APPLE_CATEGORIES as $main => $subs) {
-            $opts .= '<option' . ($sh['category'] === $main ? ' selected' : '') . '>' . h($main) . '</option>';
-            foreach ($subs as $sub) $opts .= '<option value="' . h("$main > $sub") . '"' . ($sh['category'] === "$main > $sub" ? ' selected' : '') . '>&nbsp;&nbsp;' . h("$main › $sub") . '</option>';
-        }
-        echo field('Category', '<select name="category">' . $opts . '</select>')
+        $extra = array_values((array)$sh['categories']);
+        echo field('Category', cat_select('category', $sh['category'], false), 'The main one. Apple only uses this one, also for its charts.')
+            . '<div class="two">' . field('Second category', cat_select('category2', $extra[0] ?? '', true)) . field('Third category', cat_select('category3', $extra[1] ?? '', true)) . '</div>'
+            . '<p class="muted small cat-note">Some apps (not Apple) also list the show under these.</p>'
             . field('Language', inp('language', $sh['language'], 'text', ' maxlength="12" required'), 'A code like en, de or ja.')
             . '<div class="two">' . field('Order', '<select name="type"><option value="episodic"' . ($sh['type'] === 'episodic' ? ' selected' : '') . '>Episodic (newest first)</option><option value="serial"' . ($sh['type'] === 'serial' ? ' selected' : '') . '>Serial (in order, like a series)</option></select>')
             . field('Explicit', '<span class="check"><input type="checkbox" name="explicit" value="1"' . ($sh['explicit'] ? ' checked' : '') . '> Contains explicit content</span>') . '</div>'
@@ -361,11 +452,36 @@ elseif ($p === 'show-edit') {
             . field('Spotify', inp('spotify', $sh['links']['spotify'], 'url'))
             . field('YouTube', inp('youtubeLink', $sh['links']['youtube'], 'url'))
             . field('Website', inp('website', $sh['website'], 'url'), 'If the show has its own website, podcast apps link there instead of to the page here.')
-            . field('Page color', inp('accent', $sh['accent'], 'color'), 'Used for links and buttons on the public page.')
+            . '</fieldset>';
+        $custom = $sh['bg'] !== '';
+        $fonts = implode('', array_map(fn($k) => '<option value="' . $k . '"' . ($sh['font'] === $k ? ' selected' : '') . ' style="font-family:' . h(FONTS[$k][1]) . '">' . FONTS[$k][0] . '</option>', array_keys(FONTS)));
+        echo '<fieldset class="looks"><legend>Looks</legend><p class="muted small">For the show page, the follow page and the embedded player.</p>'
+            . '<div class="two">' . field('Highlight color', inp('accent', $sh['accent'], 'color'), 'Buttons, links and the player.') . field('Type', '<select name="font">' . $fonts . '</select>') . '</div>'
+            . field('Background and text', '<span class="check"><input type="checkbox" name="customColors" value="1" data-toggle="colors"' . ($custom ? ' checked' : '') . '> Use my own colors</span>', 'Off: light or dark, following each visitor\'s device.')
+            . '<div class="two" data-colors' . ($custom ? '' : ' hidden') . '>' . field('Background', inp('bg', $sh['bg'] ?: '#F4EFE6', 'color')) . field('Text', inp('fg', $sh['fg'] ?: '#1B1B1B', 'color')) . '</div>'
+            . '<div class="preview" data-preview><span class="pv-title">' . h($sh['title'] ?: 'Show title') . '</span><span class="pv-text">Episode 12 · 48 min</span><span class="pv-btn">Follow</span></div>'
             . '</fieldset>';
         if (!$isNew) echo '<details><summary>Moving the show elsewhere</summary>' . field('New feed address', inp('newFeedUrl', $sh['newFeedUrl'], 'url'), 'Only if the show moves to another host or address: podcast apps then switch to the new feed. Keep this feed online for a while after.') . '</details>';
         echo '<div class="actions"><button class="primary">' . ($isNew ? 'Create show' : 'Save') . '</button><a class="btn" href="admin.php' . ($isNew ? '' : '?p=show&id=' . h($id)) . '">Cancel</a></div></form>';
         if (!$isNew && !show_episodes($s, $id, false)) echo form_open('show-delete', 'p=show-edit&id=' . $id) . inp('id', $id, 'hidden') . '<button class="danger" data-confirm="Delete this show and its cover art?">Delete show</button></form>';
+    }
+}
+
+elseif ($p === 'person') {
+    $sh = $s['shows'][(string)($_GET['show'] ?? '')] ?? null;
+    $pid = (string)($_GET['id'] ?? '');
+    $pp = $sh ? ($pid !== '' ? person_by_id($sh, $pid) : ['id' => '', 'name' => '', 'role' => 'host', 'img' => '', 'href' => '']) : null;
+    if (!$sh || !$pp) echo '<p>Not found.</p>';
+    else {
+        echo '<p class="crumb"><a href="admin.php?p=show&id=' . h($sh['id']) . '#people">← ' . h($sh['title']) . '</a></p><h2>' . ($pid === '' ? 'Add person' : h($pp['name'])) . '</h2>';
+        $roles = implode('', array_map(fn($k) => '<option value="' . h($k) . '"' . ($pp['role'] === $k ? ' selected' : '') . '>' . PERSON_ROLES[$k][0] . '</option>', array_keys(PERSON_ROLES)));
+        echo form_open('person', 'p=person&show=' . $sh['id'] . ($pid !== '' ? '&id=' . $pid : ''), true) . inp('show', $sh['id'], 'hidden') . inp('id', $pp['id'], 'hidden')
+            . '<fieldset><legend>Person</legend>' . field('Name', inp('name', $pp['name'], 'text', ' required maxlength="120"'))
+            . field('Role', '<select name="role">' . $roles . '</select>', 'Hosts and the crew appear on every episode. Guests only where you pick them.')
+            . field('Picture', ($pp['img'] ? '<img class="thumb round" src="' . h(person_img($sh, $pp)) . '" alt=""><span class="check"><input type="checkbox" name="imgRemove" value="1"> Remove the picture</span>' : '') . '<input type="file" name="img" accept="image/jpeg,image/png">', 'Square JPEG or PNG, around 400 px is enough.')
+            . field('Link', inp('href', $pp['href'], 'url', ' placeholder="https://…"'), 'Optional: a website or profile.')
+            . '</fieldset><div class="actions"><button class="primary">Save</button><a class="btn" href="admin.php?p=show&id=' . h($sh['id']) . '#people">Cancel</a></div></form>';
+        if ($pid !== '') echo form_open('person-delete', 'p=person&show=' . $sh['id'] . '&id=' . $pid) . inp('show', $sh['id'], 'hidden') . inp('id', $pid, 'hidden') . '<button class="danger" data-confirm="Remove ' . h($pp['name']) . ' from the show and its episodes?">Remove person</button></form>';
     }
 }
 
@@ -383,7 +499,8 @@ elseif ($p === 'episode') {
         }
         $when = date('Y-m-d\TH:i', (int)($e['publishAt'] ?: time()));
         echo '<p class="crumb"><a href="admin.php?p=show&id=' . h($showId) . '">← ' . h($sh['title']) . '</a></p><h2>' . ($isNew ? 'New episode' : h($e['title'])) . '</h2>';
-        if (!$isNew && is_live($e)) echo '<p class="muted small">Live at <a href="' . h(episode_url($sh, $e)) . '" target="_blank">' . h(episode_url($sh, $e)) . '</a></p>';
+        if (!$isNew && is_live($e)) echo '<p class="muted small">Live at <a href="' . h(episode_url($sh, $e)) . '" target="_blank">' . h(episode_url($sh, $e)) . '</a></p>'
+            . '<details class="share"><summary>Embed this episode</summary>' . share_box('Player', 'Embed code for this episode', embed_code($sh, $e)) . '</details>';
         echo form_open('episode', $isNew ? 'p=episode&show=' . $showId : 'p=episode&id=' . $id) . inp('id', $e['id'], 'hidden') . inp('show', $showId, 'hidden');
         $audio = is_array($e['audio']) ? '<p class="current">Current file: ' . h($e['audio']['file']) . ' · ' . fmt_bytes((int)$e['audio']['size']) . ' · <a href="' . h(media_url($sh, $e['audio']['file'])) . '" target="_blank">listen</a></p>' : '';
         echo '<fieldset><legend>Audio</legend>' . $audio
@@ -400,6 +517,12 @@ elseif ($p === 'episode') {
             . field('Type', '<select name="kind">' . implode('', array_map(fn($k, $n) => '<option value="' . $k . '"' . ($e['kind'] === $k ? ' selected' : '') . ">$n</option>", ['full', 'trailer', 'bonus'], ['Full episode', 'Trailer', 'Bonus'])) . '</select>') . '</div>'
             . field('Explicit', '<span class="check"><input type="checkbox" name="explicit" value="1"' . ($e['explicit'] ? ' checked' : '') . '> Contains explicit content</span>')
             . '</fieldset>';
+        if ($sh['people']) {
+            $picked = (array)$e['people'];
+            echo '<fieldset><legend>People in this episode</legend><p class="muted small">Hosts and crew are always in. Tick the guests of this episode. If one of the hosts isn\'t in it, tick exactly who is.</p><div class="ticks">';
+            foreach ($sh['people'] as $pp) echo '<label class="check"><input type="checkbox" name="people[]" value="' . h($pp['id']) . '"' . (in_array($pp['id'], $picked, true) ? ' checked' : '') . '> ' . h($pp['name']) . ' <span class="muted">' . h(PERSON_ROLES[$pp['role']][0] ?? '') . '</span></label>';
+            echo '</div><p class="muted small"><a href="admin.php?p=person&show=' . h($sh['id']) . '">Add someone new</a> (save this episode first)</p></fieldset>';
+        }
         echo '<fieldset><legend>Video</legend><p class="muted small">The video lives on YouTube or Spotify, not on your server. Links appear in the show notes and the video is embedded on the episode page.</p>'
             . field('YouTube video', inp('youtube', $e['youtube'], 'url', ' placeholder="https://youtu.be/…"'))
             . field('Spotify episode', inp('spotify', $e['spotify'], 'url', ' placeholder="https://open.spotify.com/episode/…"'), 'Upload the video in Spotify for Creators first; Spotify then shows it instead of the audio.')
@@ -413,6 +536,7 @@ elseif ($p === 'episode') {
 }
 
 elseif ($p === 'stats') {
+    require_once __DIR__ . '/geo.php';
     $sum = stats_summary(load_stats(), 30);
     $total = array_sum($sum['perEpisode']);
     $max = max(1, ...array_values($sum['daily']));
@@ -428,11 +552,53 @@ elseif ($p === 'stats') {
         foreach ($eps as $e) echo '<tr><td>' . h($e['title']) . '</td><td class="muted">' . date('j M Y', (int)$e['publishAt']) . '</td><td class="num">' . (int)($sum['perEpisode'][$e['id']] ?? 0) . '</td></tr>';
         echo '</tbody></table>';
     }
-    if ($sum['apps']) {
-        arsort($sum['apps']);
-        echo '<h3>Apps</h3><table class="tbl"><tbody>';
-        foreach ($sum['apps'] as $app => $n) echo '<tr><td>' . h($app) . '</td><td class="num">' . (int)$n . '</td></tr>';
-        echo '</tbody></table>';
+
+    // where
+    echo '<h3 id="places">Where listeners are</h3>';
+    $geo = $sum['geo'];
+    uasort($geo, fn($a, $b) => $b['c'] <=> $a['c']);
+    $gsum = max(1, array_sum(array_column($geo, 'c')));
+    if ($geo) {
+        echo '<ul class="places">';
+        foreach ($geo as $cc => $g) {
+            arsort($g['r']);
+            echo '<li><details><summary><span class="flag">' . flag((string)$cc) . '</span><b>' . h($g['n']) . '</b><span class="share-bar"><i style="width:' . round($g['c'] / $gsum * 100, 1) . '%"></i></span><span class="num">' . (int)$g['c'] . '</span></summary><table class="tbl sub"><tbody>';
+            foreach ($g['r'] as $r => $n) echo '<tr><td>' . h($r === '?' ? 'Region unknown' : $r) . '</td><td class="num">' . (int)$n . '</td></tr>';
+            echo '</tbody></table></details></li>';
+        }
+        echo '</ul>';
+    }
+    $gi = $s['geo'];
+    if (geo_ready()) {
+        echo '<p class="muted small">Country and region come from the free <a href="https://db-ip.com" target="_blank">IP Geolocation by DB-IP</a> database (updated ' . h($gi['month'] ?: 'recently') . '). Locations are approximate, and Spotify downloads are left out because Spotify fetches episodes from its own servers.' . (!$geo ? ' New downloads appear here.' : '') . '</p>'
+            . '<div class="links">' . form_open('geo-update', 'p=stats') . '<button class="small">Update now</button></form>' . form_open('geo-remove', 'p=stats') . '<button class="small danger" data-confirm="Stop looking up locations? Countries already counted stay.">Turn off</button></form></div>';
+    } else {
+        echo '<div class="empty"><p>To see countries and regions, tinyecho needs a location database on your server (about 125 MB, from db-ip.com, free). Each download\'s IP address is looked up there and then thrown away; only the country and region are counted. With a cron job, it updates once a month.</p>'
+            . ($gi['error'] ? '<p class="err">' . h($gi['error']) . '</p>' : '')
+            . form_open('geo-update', 'p=stats') . '<p><button class="primary" data-busy="Downloading… this takes a minute">Download location database</button></p></form></div>';
+    }
+
+    // how and when
+    $tables = [['Apps', $sum['apps']], ['Devices', $sum['devices']]];
+    echo '<div class="two-col">';
+    foreach ($tables as [$title, $rows]) {
+        if (!$rows) continue;
+        arsort($rows);
+        $rs = max(1, array_sum($rows));
+        echo '<div><h3>' . $title . '</h3><table class="tbl"><tbody>';
+        foreach ($rows as $k => $n) echo '<tr><td>' . h($k) . '</td><td class="pct muted">' . round($n / $rs * 100) . ' %</td><td class="num">' . (int)$n . '</td></tr>';
+        echo '</tbody></table></div>';
+    }
+    echo '</div>';
+    if ($sum['hours']) {
+        $hm = max(1, ...array_values($sum['hours']));
+        echo '<h3>Time of day</h3><div class="bars hours" role="img" aria-label="Downloads by hour of the day">';
+        for ($h = 0; $h < 24; $h++) { $n = (int)($sum['hours'][$h] ?? 0); echo '<i style="--h:' . round($n / $hm * 100) . '%" title="' . sprintf('%02d:00', $h) . ': ' . $n . '"></i>'; }
+        echo '</div><div class="bars-x"><span>0:00</span><span>6:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>';
+        $wm = max(1, ...array_values($sum['weekdays'] ?: [0]));
+        echo '<h3>Day of the week</h3><div class="week">';
+        foreach (['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as $i => $d) { $n = (int)($sum['weekdays'][$i + 1] ?? 0); echo '<div><i style="--h:' . round($n / $wm * 100) . '%" title="' . $n . '"></i><span>' . $d . '</span></div>'; }
+        echo '</div><p class="muted small">Times in ' . h(date_default_timezone_get()) . '. Counting started with version 0.2.0.</p>';
     }
 }
 
@@ -441,7 +607,7 @@ elseif ($p === 'settings') {
     echo '<section><h3>Start page</h3>' . form_open('settings', 'p=settings')
         . field('Title', inp('siteTitle', $s['settings']['siteTitle'], 'text', ' maxlength="80" placeholder="Podcasts"'), 'Shown on the start page of this address.')
         . field('Shows', '<span class="check"><input type="checkbox" name="listShows" value="1"' . ($s['settings']['listShows'] ? ' checked' : '') . '> List the shows on the start page</span>', 'Off: the start page only shows the title. Show pages and feeds work either way.')
-        . field('Timezone', inp('timezone', $s['settings']['timezone'], 'text', ' placeholder="' . h(date_default_timezone_get()) . '"'), 'For publish dates. Leave empty to use the server\'s (' . h(date_default_timezone_get()) . ').')
+        . field('Timezone', tz_select($s['settings']['timezone']), 'For publish dates, scheduling and listening times.')
         . '<div class="actions"><button class="primary">Save</button></div></form></section>';
     echo '<section><h3>Password</h3>' . form_open('password', 'p=settings')
         . '<div class="two">' . field('Current password', '<input type="password" name="old" autocomplete="current-password" required>') . field('New password', '<input type="password" name="new" autocomplete="new-password" minlength="8" required>') . '</div>'

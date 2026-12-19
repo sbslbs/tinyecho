@@ -13,6 +13,18 @@ set_time_limit(300);
 cleanup_retired($s);
 
 $log = ['uploads: ' . clean_uploads() . ' removed'];
+// the location database comes out once a month; refresh it a few days in
+require_once __DIR__ . '/geo.php';
+if (geo_ready() && ($s['geo']['month'] ?? '') !== date('Y-m') && (int)date('j') >= 3) {
+    try {
+        $month = geo_update();
+        mutate(function (array &$x) use ($month) { $x['geo'] = ['month' => $month, 'at' => time(), 'error' => '']; });
+        $log[] = "locations: updated to $month";
+    } catch (Throwable $e) {
+        mutate(function (array &$x) use ($e) { $x['geo']['error'] = $e->getMessage(); });
+        $log[] = 'locations error: ' . $e->getMessage();
+    }
+}
 try {
     $s = load_state();
     if (!empty($s['settings']['autoUpdate']) && time() - (int)$s['update']['checkedAt'] > 20 * 3600) {

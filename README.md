@@ -15,16 +15,21 @@ Early and changing. See [CHANGELOG.md](CHANGELOG.md) for what's new in each vers
 - **Scheduling:** set a date in the future and the episode appears on its own. No cron job needed
 - **A feed apps accept:** Apple Podcasts tags, Podcasting 2.0 tags (`podcast:guid`, `podcast:locked`, episode and season), and a reminder of what Apple and Spotify still need before you submit
 - **Video stays elsewhere:** add the YouTube or Spotify link of an episode's video. It's embedded on the episode page and linked in the show notes, so video files never fill up your server
-- **Public pages:** a page for each show and each episode, with a player and buttons to Apple Podcasts, Spotify and YouTube. Colors follow your show
+- **People:** hosts, guests and crew with pictures, on your pages and (via Podcasting 2.0 `podcast:person`) in apps that support it
+- **Public pages:** a page for each show (with Episodes and About tabs) and each episode, with a player that keeps playing while you browse
+- **Your look:** highlight, background and text colors and a type style per show, used on the pages, the follow page and the player
+- **Follow page:** one link with buttons for Apple Podcasts, Spotify, YouTube, Overcast, Pocket Casts and AntennaPod, and the feed to copy
+- **Embeddable player:** paste one line into any website to play your newest episodes or a single one
 - **Your own website:** every show has an `episodes.json` with everything a website needs to list its episodes
-- **Download stats:** counted once per listener, episode and day, with the apps people use. No IP addresses are stored
+- **Download stats:** counted once per listener, episode and day: apps, devices, time of day and, optionally, country and region. No IP addresses are stored
 - **One-click updates:** installs new releases from GitHub, with automatic backups and a way back
 
 ## Requirements
 
 - A web host with PHP 8.1 or newer, the `curl`, `mbstring` and `zip` extensions, Apache (for the `.htaccess` file) and HTTPS
 - Enough space for your audio: an hour at 128 kbps is about 58 MB
-- No database: data is stored in protected files in `data/`, audio and cover art in `media/`
+- No database: data is stored in protected files in `data/`, audio and images in `media/`
+- Optional: about 125 MB more for the location database
 
 ## Install
 
@@ -46,6 +51,9 @@ For a show with the short name `myshow`:
 | `/` | Start page: a list of your shows, or only a title (Settings) |
 | `/myshow/` | The show's page |
 | `/myshow/feed` | RSS feed for podcast apps |
+| `/myshow/follow` | Follow page with buttons for podcast apps |
+| `/myshow/embed` | Player for other websites: newest episodes |
+| `/myshow/embed/EPISODE` | Player for one episode |
 | `/myshow/episodes.json` | Episodes for your own website (CORS enabled) |
 | `/myshow/EPISODE` | An episode's page |
 | `/myshow/play/ID.mp3` | Counts a download and forwards to the audio file |
@@ -60,9 +68,17 @@ Podcast apps handle video in different ways, and video files are large. tinyecho
 - **Spotify:** upload the video to the episode in Spotify for Creators. Spotify shows it instead of the audio; your feed stays the same. Paste the episode link if you want it in the show notes.
 - **Apple Podcasts:** Apple's new video format is only available through partner hosts for now, so Apple listeners get the audio.
 
+## Where listeners are
+
+Stats can show the country and region of downloads. For that, tinyecho needs the free [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite) database (about 125 MB, CC BY 4.0) on your server: open **Stats** and tap **Download location database**. Each download's IP address is looked up there and thrown away right after; only the country and region are counted. The daily cron job fetches the new version once a month. Locations are approximate, and Spotify downloads are left out, because Spotify fetches episodes from its own servers.
+
+Apple Podcasts Connect and Spotify for Creators show more about their own listeners (for example how far they listen). Those numbers only exist there.
+
 ## Your own website
 
-Each show's `episodes.json` lists the published episodes, newest first, with title, show notes (as text and HTML), date, length, the audio address, the page address and the YouTube video id. For example:
+The easiest way is the embeddable player: the show page in the admin area has the embed code under **Share and embed**, and each episode has its own.
+
+For a fully custom design, each show's `episodes.json` lists the published episodes, newest first, with title, show notes (as text and HTML), date, length, the audio address, the page address and the YouTube video id. For example:
 
 ```js
 const res = await fetch('https://YOUR-DOMAIN/myshow/episodes.json');
@@ -74,7 +90,7 @@ for (const ep of episodes) {
 
 ## Scheduled tasks (cron)
 
-Not needed: scheduled episodes appear on their own. A daily cron job tidies up unfinished uploads and, if you turn on automatic updates, installs new versions. **Settings → Scheduled tasks** shows the URL:
+Not needed: scheduled episodes appear on their own. A daily cron job tidies up unfinished uploads, updates the location database once a month (if you use it) and, if you turn on automatic updates, installs new versions. **Settings → Scheduled tasks** shows the URL:
 
 ```
 wget -q -O - "https://YOUR-DOMAIN/cron.php?key=YOUR_CRON_KEY"
@@ -108,7 +124,8 @@ If your host can run PHP directly: `php /path/to/tinyecho/cron.php`
 | `admin.php` | Admin area and uploads |
 | `cron.php` | Optional daily tasks |
 | `lib.php` | Storage, feed, uploads, stats and update logic |
+| `geo.php` | Location lookup (a small reader for the DB-IP database) |
 | `.htaccess` | Sends every address to `index.php` |
-| `assets/` | Styles, admin script, icon |
-| `data/` | Your settings, shows, episodes, stats and update backups. Created on first run and blocked from web access |
+| `assets/` | Styles, admin script, player, icon |
+| `data/` | Your settings, shows, episodes, stats, the location database and update backups. Created on first run and blocked from web access |
 | `media/` | Audio and cover art, served directly. Created on first run; scripts can't run there |

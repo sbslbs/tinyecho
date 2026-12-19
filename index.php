@@ -20,6 +20,10 @@ if (!isset($_GET['p']) && str_starts_with($path, $bp)) $path = substr($path, str
 $path = ltrim(rawurldecode($path), '/');
 $parts = $path === '' ? [] : explode('/', $path);
 
+/* ---------- page parts ---------- */
+
+function asset(string $f): string { return base_path() . $f . '?v=' . @filemtime(__DIR__ . '/' . $f); }
+
 function not_found(string $msg = 'Nothing here.'): never {
     http_response_code(404);
     page_head('Not found', null);
@@ -28,40 +32,87 @@ function not_found(string $msg = 'Nothing here.'): never {
     exit;
 }
 
-function page_head(string $title, ?array $sh, string $extra = ''): void {
-    $accent = $sh ? clean_color($sh['accent'], '#3D5AFE') : '#3D5AFE';
-    $v = fn($f) => base_path() . $f . '?v=' . @filemtime(__DIR__ . '/' . $f);
+function page_head(string $title, ?array $sh, string $extra = '', string $bodyClass = ''): void {
     header('Content-Type: text/html; charset=utf-8');
     header('Referrer-Policy: strict-origin-when-cross-origin');
     echo '<!DOCTYPE html><html lang="' . h($sh['language'] ?? 'en') . '"><head><meta charset="utf-8">'
         . '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
         . '<title>' . h($title) . '</title>'
-        . '<link rel="stylesheet" href="' . h($v('assets/site.css')) . '">'
-        . '<style>:root{--accent:' . $accent . '}</style>'
+        . '<link rel="stylesheet" href="' . h(asset('assets/site.css')) . '">'
+        . '<style>' . theme_css($sh) . '</style>'
         . ($sh ? '<link rel="alternate" type="application/rss+xml" title="' . h($sh['title']) . '" href="' . h(feed_url($sh)) . '">' : '')
-        . ($sh && $sh['cover'] ? '<link rel="icon" href="' . h(cover_url($sh)) . '">' : '')
-        . $extra . '</head><body>';
+        . ($sh && $sh['cover'] ? '<link rel="icon" href="' . h(cover_url($sh)) . '"><link rel="apple-touch-icon" href="' . h(cover_url($sh)) . '">' : '')
+        . $extra . '</head><body' . ($bodyClass ? ' class="' . $bodyClass . '"' : '') . '>';
 }
 
-function page_foot(): void {
-    echo '<footer class="wrap foot"><span>Published with tinyecho</span></footer></body></html>';
+function page_foot(bool $player = false): void {
+    if ($player) echo '<script src="' . h(asset('assets/player.js')) . '"></script>';
+    echo '<footer class="wrap foot"><span>Published with tinyecho</span></footer>' . copy_script() . '</body></html>';
 }
 
-function listen_links(array $sh): string {
-    $l = [];
-    $names = ['apple' => 'Apple Podcasts', 'spotify' => 'Spotify', 'youtube' => 'YouTube'];
-    foreach ($names as $k => $n) if ($sh['links'][$k] !== '') $l[] = '<a class="chip" href="' . h($sh['links'][$k]) . '">' . $n . '</a>';
-    $l[] = '<button class="chip" type="button" data-copy="' . h(feed_url($sh)) . '">Copy RSS feed</button>';
-    return '<div class="chips">' . implode('', $l) . '</div>';
+function meta_tags(array $sh, string $title, string $desc): string {
+    return '<meta name="description" content="' . h(mb_substr(preg_replace('/\s+/', ' ', $desc), 0, 160)) . '">'
+        . '<meta property="og:title" content="' . h($title) . '"><meta property="og:description" content="' . h(mb_substr(preg_replace('/\s+/', ' ', $desc), 0, 200)) . '">'
+        . ($sh['cover'] ? '<meta property="og:image" content="' . h(cover_url($sh)) . '">' : '');
 }
 
 function copy_script(): string {
-    return '<script>document.addEventListener("click",e=>{const b=e.target.closest("[data-copy]");if(!b)return;const t=document.createElement("textarea");t.value=b.dataset.copy;document.body.append(t);t.select();try{document.execCommand("copy");b.textContent="Copied"}catch(_){prompt("Copy this link:",b.dataset.copy)}t.remove()})</script>';
+    return '<script>document.addEventListener("click",e=>{const b=e.target.closest("[data-copy]");if(!b)return;const t=document.createElement("textarea");t.value=b.dataset.copy;t.style.position="fixed";t.style.opacity="0";document.body.append(t);t.select();let ok=false;try{ok=document.execCommand("copy")}catch(_){}t.remove();if(!ok){prompt("Copy this link:",b.dataset.copy);return}const w=b.textContent;b.textContent="Copied";setTimeout(()=>b.textContent=w,1500)})</script>';
+}
+
+const ICON_PLAY = '<svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg><svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
+
+function ep_meta(array $e, bool $long = true): string {
+    $bits = [];
+    if ($e['kind'] === 'trailer') $bits[] = 'Trailer';
+    elseif ($e['kind'] === 'bonus') $bits[] = 'Bonus';
+    if ($long && $e['number'] !== null) $bits[] = ($e['season'] !== null ? 'S' . (int)$e['season'] . ' · ' : '') . 'Episode ' . (int)$e['number'];
+    $bits[] = date('j M Y', (int)$e['publishAt']);
+    if ((int)($e['audio']['duration'] ?? 0) > 0) $bits[] = max(1, (int)round($e['audio']['duration'] / 60)) . ' min';
+    return implode(' · ', $bits);
+}
+
+/** A play button that the shared player picks up. */
+function play_button(array $sh, array $e, string $class = 'play'): string {
+    return '<button type="button" class="' . $class . '" data-src="' . h(play_url($sh, $e)) . '" data-title="' . h($e['title']) . '" data-meta="' . h(ep_meta($e, false)) . '" data-dur="' . (int)($e['audio']['duration'] ?? 0) . '" aria-label="Play ' . h($e['title']) . '">' . ICON_PLAY . '</button>';
+}
+
+function player_bar(string $class, bool $preselect = false): string {
+    return '<div class="player ' . $class . '" data-player' . ($preselect ? ' data-preselect' : ' hidden') . '>'
+        . '<button type="button" class="play big" data-toggle aria-label="Play or pause">' . ICON_PLAY . '</button>'
+        . '<div class="pl-body"><div class="pl-title" data-title></div><input type="range" min="0" max="0" step="1" value="0" data-seek aria-label="Position">'
+        . '<div class="pl-row"><span data-time>0:00</span><span class="pl-skip"><button type="button" data-skip="-15" aria-label="Back 15 seconds">−15</button><button type="button" data-skip="30" aria-label="Forward 30 seconds">+30</button></span></div></div></div>';
+}
+
+/** Buttons for podcast apps. Apple, Spotify and YouTube when the show has links; the rest subscribe straight from the feed. */
+function app_links(array $sh): array {
+    $feed = feed_url($sh);
+    $bare = (string)preg_replace('~^https?://~', '', $feed);
+    $l = [];
+    $l['Apple Podcasts'] = $sh['links']['apple'] ?: 'podcast://' . $bare;
+    if ($sh['links']['spotify']) $l['Spotify'] = $sh['links']['spotify'];
+    if ($sh['links']['youtube']) $l['YouTube'] = $sh['links']['youtube'];
+    $l['Overcast'] = 'overcast://x-callback-url/add?url=' . rawurlencode($feed);
+    $l['Pocket Casts'] = 'pktc://subscribe/' . $bare;
+    $l['AntennaPod'] = 'https://antennapod.org/deeplink/subscribe?url=' . rawurlencode($feed) . '&title=' . rawurlencode($sh['title']);
+    return $l;
+}
+
+function person_cards(array $sh, array $people): string {
+    if (!$people) return '';
+    $o = '<ul class="people">';
+    foreach ($people as $p) {
+        $img = person_img($sh, $p);
+        $inner = ($img ? '<img src="' . h($img) . '" alt="" loading="lazy">' : '<span class="avatar">' . h(mb_strtoupper(mb_substr($p['name'], 0, 1))) . '</span>')
+            . '<b>' . h($p['name']) . '</b><span class="muted">' . h(PERSON_ROLES[$p['role']][0] ?? '') . '</span>';
+        $o .= '<li>' . ($p['href'] ? '<a href="' . h($p['href']) . '" rel="noopener">' . $inner . '</a>' : '<div>' . $inner . '</div>') . '</li>';
+    }
+    return $o . '</ul>';
 }
 
 /* ---------- start page ---------- */
 if (!$parts) {
-    if ($path === '' && !is_file(STATE_FILE)) { header('Location: ' . base_path() . 'admin.php'); exit; }
+    if (!is_file(STATE_FILE)) { header('Location: ' . base_path() . 'admin.php'); exit; }
     $title = $s['settings']['siteTitle'] ?: 'Podcasts';
     page_head($title, null);
     echo '<main class="wrap"><header class="site"><h1>' . h($title) . '</h1></header>';
@@ -120,51 +171,95 @@ if ($sub === 'play' && count($parts) === 3 && preg_match('/^([a-f0-9]{8,32})\.(m
     exit;
 }
 
-/* ---------- show page ---------- */
-if ($sub === '' && count($parts) === 2) {
-    $eps = show_episodes($s, $sh['id']);
-    page_head($sh['title'], $sh, '<meta name="description" content="' . h(mb_substr($sh['description'], 0, 160)) . '">'
-        . ($sh['cover'] ? '<meta property="og:image" content="' . h(cover_url($sh)) . '">' : '') . '<meta property="og:title" content="' . h($sh['title']) . '">');
-    echo '<main class="wrap">';
-    echo '<header class="show">' . ($sh['cover'] ? '<img class="cover" src="' . h(cover_url($sh)) . '" alt="">' : '')
-        . '<div><h1>' . h($sh['title']) . '</h1><p class="muted">' . h($sh['author']) . '</p><div class="desc">' . text_html($sh['description']) . '</div>' . listen_links($sh) . '</div></header>';
-    echo '<section class="eps">';
-    if (!$eps) echo '<p class="muted">The first episode is on its way.</p>';
-    foreach ($eps as $e) {
-        echo '<article class="ep"><a class="ep-title" href="' . h(episode_url($sh, $e)) . '"><h2>' . h($e['title']) . '</h2></a>'
-            . '<p class="meta">' . ep_meta($e) . '</p>'
-            . '<p class="teaser">' . h(mb_strimwidth(preg_replace('/\s+/', ' ', $e['description']), 0, 220, '…')) . '</p>'
-            . '<audio controls preload="none" src="' . h(play_url($sh, $e)) . '"></audio></article>';
+$eps = show_episodes($s, $sh['id']);
+
+/* ---------- embedded player (for other websites) ---------- */
+if ($sub === 'embed' && count($parts) <= 3) {
+    $one = isset($parts[2]) && $parts[2] !== '' ? episode_by_slug($s, $sh['id'], $parts[2]) : null;
+    if (isset($parts[2]) && $parts[2] !== '' && (!$one || !is_live($one))) not_found('This episode is not available.');
+    $list = $one ? [$one] : array_slice($eps, 0, 50);
+    header('Content-Security-Policy: frame-ancestors *');
+    page_head($sh['title'], $sh, '<meta name="robots" content="noindex">', 'embed' . ($one ? ' single' : ''));
+    $first = $list[0] ?? null;
+    echo '<div class="em-top">' . ($sh['cover'] ? '<a href="' . h($one ? episode_url($sh, $one) : show_url($sh)) . '" target="_blank" rel="noopener"><img class="em-cover" src="' . h(cover_url($sh)) . '" alt=""></a>' : '')
+        . '<div class="em-main"><a class="em-show" href="' . h(show_url($sh)) . '" target="_blank" rel="noopener">' . h($sh['title']) . '</a>';
+    if ($first) echo player_bar('em-player', true);
+    else echo '<p class="muted">The first episode is on its way.</p>';
+    echo '</div></div>';
+    if (!$one && count($list) > 1) {
+        echo '<ol class="em-list">';
+        foreach ($list as $e) echo '<li><button type="button" data-src="' . h(play_url($sh, $e)) . '" data-title="' . h($e['title']) . '" data-meta="' . h(ep_meta($e, false)) . '" data-dur="' . (int)($e['audio']['duration'] ?? 0) . '">'
+            . '<span class="em-t">' . h($e['title']) . '</span><span class="em-d">' . h(((int)($e['audio']['duration'] ?? 0)) ? fmt_dur((int)$e['audio']['duration']) : '') . '</span></button></li>';
+        echo '</ol>';
+    } elseif ($first) {
+        echo '<span hidden>' . play_button($sh, $first) . '</span>';
     }
-    echo '</section></main>' . copy_script();
+    echo '<a class="em-follow" href="' . h(show_url($sh)) . 'follow" target="_blank" rel="noopener">Follow</a>';
+    echo '<script src="' . h(asset('assets/player.js')) . '"></script></body></html>';
+    exit;
+}
+
+/* ---------- follow page ---------- */
+if ($sub === 'follow' && count($parts) === 2) {
+    page_head('Follow ' . $sh['title'], $sh, meta_tags($sh, $sh['title'], $sh['description']), 'follow');
+    echo '<main class="wrap narrow"><div class="fw">' . ($sh['cover'] ? '<img class="fw-cover" src="' . h(cover_url($sh)) . '" alt="">' : '')
+        . '<h1>' . h($sh['title']) . '</h1><p class="muted">' . h($sh['author']) . '</p>'
+        . '<h2>Follow in your podcast app</h2><div class="fw-apps">';
+    foreach (app_links($sh) as $name => $url) echo '<a class="fw-app" href="' . h($url) . '" rel="noopener">' . h($name) . '</a>';
+    echo '</div><h3>Or add it by address</h3><div class="fw-feed"><code>' . h(feed_url($sh)) . '</code><button type="button" class="chip" data-copy="' . h(feed_url($sh)) . '">Copy</button></div>'
+        . '<p class="muted small">Paste it into any podcast app under "Add by URL".</p>'
+        . '<p class="fw-back"><a href="' . h(show_url($sh)) . '">Listen here instead →</a></p></div></main>';
     page_foot();
     exit;
 }
 
-function ep_meta(array $e): string {
-    $bits = [];
-    if ($e['kind'] === 'trailer') $bits[] = 'Trailer';
-    elseif ($e['kind'] === 'bonus') $bits[] = 'Bonus';
-    if ($e['number'] !== null) $bits[] = ($e['season'] !== null ? 'S' . (int)$e['season'] . ' · ' : '') . 'Episode ' . (int)$e['number'];
-    $bits[] = date('j M Y', (int)$e['publishAt']);
-    if ((int)($e['audio']['duration'] ?? 0) > 0) $bits[] = max(1, (int)round($e['audio']['duration'] / 60)) . ' min';
-    return h(implode(' · ', $bits));
+/* ---------- show page ---------- */
+if ($sub === '' && count($parts) === 2) {
+    page_head($sh['title'], $sh, meta_tags($sh, $sh['title'], $sh['description']), 'show-page');
+    echo '<main class="wrap">';
+    echo '<header class="show">' . ($sh['cover'] ? '<img class="cover" src="' . h(cover_url($sh)) . '" alt="">' : '')
+        . '<div class="show-text"><h1>' . h($sh['title']) . '</h1><p class="muted">' . h($sh['author']) . '</p>'
+        . '<div class="actions"><a class="btn primary" href="' . h(show_url($sh)) . 'follow">Follow</a>'
+        . ($eps ? '<button type="button" class="btn" data-play-latest>' . ICON_PLAY . ' Newest episode</button>' : '') . '</div></div></header>';
+    echo '<div class="tabs" role="tablist"><button type="button" role="tab" aria-selected="true" aria-controls="t-eps" id="b-eps">Episodes</button><button type="button" role="tab" aria-selected="false" aria-controls="t-about" id="b-about">About</button></div>';
+    echo '<section class="eps" id="t-eps" role="tabpanel" aria-labelledby="b-eps">';
+    if (!$eps) echo '<p class="muted">The first episode is on its way.</p>';
+    foreach ($eps as $e) {
+        echo '<article class="ep">' . play_button($sh, $e) . '<div class="ep-body"><a class="ep-title" href="' . h(episode_url($sh, $e)) . '"><h2>' . h($e['title']) . '</h2></a>'
+            . '<p class="meta">' . h(ep_meta($e)) . (youtube_id($e['youtube']) ? ' · <span class="badge">Video</span>' : '') . '</p>'
+            . '<p class="teaser">' . h(mb_strimwidth(preg_replace('/\s+/', ' ', $e['description']), 0, 220, '…')) . '</p></div></article>';
+    }
+    echo '</section>';
+    echo '<section class="about" id="t-about" role="tabpanel" aria-labelledby="b-about" hidden><div class="desc">' . text_html($sh['description']) . '</div>';
+    if ($sh['people']) echo '<h3>People</h3>' . person_cards($sh, $sh['people']);
+    $cats = array_map(fn($c) => str_replace(' > ', ' › ', $c), show_categories($sh));
+    echo '<h3>Listen</h3><div class="chips">';
+    foreach (['apple' => 'Apple Podcasts', 'spotify' => 'Spotify', 'youtube' => 'YouTube'] as $k => $n) if ($sh['links'][$k]) echo '<a class="chip" href="' . h($sh['links'][$k]) . '">' . $n . '</a>';
+    echo '<a class="chip" href="' . h(show_url($sh)) . 'follow">Other apps</a><button class="chip" type="button" data-copy="' . h(feed_url($sh)) . '">Copy RSS feed</button></div>';
+    echo '<dl class="facts"><dt>Category</dt><dd>' . h(implode(', ', $cats)) . '</dd><dt>Episodes</dt><dd>' . count($eps) . '</dd>'
+        . ($sh['website'] ? '<dt>Website</dt><dd><a href="' . h($sh['website']) . '">' . h(preg_replace('~^https?://(www\.)?~', '', rtrim($sh['website'], '/'))) . '</a></dd>' : '')
+        . ($sh['copyright'] ? '<dt>Copyright</dt><dd>' . h($sh['copyright']) . '</dd>' : '') . '</dl></section>';
+    echo '</main>' . player_bar('dock');
+    echo '<script>(()=>{const t=[...document.querySelectorAll(".tabs [role=tab]")];const show=id=>{t.forEach(b=>{const on=b.getAttribute("aria-controls")===id;b.setAttribute("aria-selected",on);document.getElementById(b.getAttribute("aria-controls")).hidden=!on})};t.forEach(b=>b.addEventListener("click",()=>{show(b.getAttribute("aria-controls"));history.replaceState(null,"",b.id==="b-about"?"#about":location.pathname)}));if(location.hash==="#about")show("t-about");const l=document.querySelector("[data-play-latest]");if(l)l.addEventListener("click",()=>document.querySelector(".eps [data-src]").click())})()</script>';
+    page_foot(true);
+    exit;
 }
 
 /* ---------- episode page ---------- */
 if (count($parts) === 2) {
     $e = episode_by_slug($s, $sh['id'], $sub);
     if (!$e || !is_live($e)) not_found('This episode is not available.');
-    page_head($e['title'] . ' · ' . $sh['title'], $sh, '<meta name="description" content="' . h(mb_substr($e['description'], 0, 160)) . '">'
-        . '<meta property="og:title" content="' . h($e['title']) . '">' . ($sh['cover'] ? '<meta property="og:image" content="' . h(cover_url($sh)) . '">' : ''));
+    page_head($e['title'] . ' · ' . $sh['title'], $sh, meta_tags($sh, $e['title'], $e['description']), 'episode-page');
     $yt = youtube_id($e['youtube']);
+    $people = episode_people($sh, $e) ?: array_values(array_filter($sh['people'], fn($p) => $p['role'] !== 'guest'));
     echo '<main class="wrap narrow"><p class="back"><a href="' . h(show_url($sh)) . '">← ' . h($sh['title']) . '</a></p>'
-        . '<article class="episode"><h1>' . h($e['title']) . '</h1><p class="meta">' . ep_meta($e) . '</p>'
+        . '<article class="episode"><h1>' . h($e['title']) . '</h1><p class="meta">' . h(ep_meta($e)) . '</p>'
         . ($yt ? '<div class="video"><iframe src="https://www.youtube-nocookie.com/embed/' . h($yt) . '" title="' . h($e['title']) . '" loading="lazy" allow="encrypted-media; picture-in-picture; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe></div>' : '')
-        . '<audio controls preload="none" src="' . h(play_url($sh, $e)) . '"></audio>'
+        . player_bar('inline', true) . '<span hidden>' . play_button($sh, $e) . '</span>'
         . '<div class="desc">' . episode_html($e) . '</div>'
-        . listen_links($sh) . '</article></main>' . copy_script();
-    page_foot();
+        . ($people ? '<h3>People</h3>' . person_cards($sh, $people) : '')
+        . '<div class="actions"><a class="btn primary" href="' . h(show_url($sh)) . 'follow">Follow ' . h($sh['title']) . '</a></div></article></main>';
+    page_foot(true);
     exit;
 }
 
