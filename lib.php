@@ -2,7 +2,7 @@
 declare(strict_types=1);
 if (!defined('TE')) { http_response_code(404); exit; }
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const DEFAULT_REPO = '';   // e.g. 'yourname/tinyecho', used when Settings → Updates is empty
 const DATA_DIR = __DIR__ . '/data';
 const MEDIA_DIR = __DIR__ . '/media';
@@ -19,7 +19,7 @@ function defaults(): array {
     return [
         'auth' => ['hash' => '', 'tokens' => [], 'cron' => bin2hex(random_bytes(16)), 'fails' => 0, 'lockUntil' => 0],
         'secrets' => ['gh' => ''],
-        'settings' => ['siteTitle' => '', 'listShows' => true, 'timezone' => '', 'updateRepo' => '', 'autoUpdate' => false],
+        'settings' => ['siteTitle' => '', 'siteDescription' => '', 'siteIcon' => '', 'listShows' => true, 'timezone' => '', 'updateRepo' => '', 'autoUpdate' => false],
         'shows' => [], 'episodes' => [],
         'update' => ['checkedAt' => 0, 'latest' => null, 'log' => [], 'cleaned' => ''],
         'geo' => ['month' => '', 'at' => 0, 'error' => ''],
@@ -30,7 +30,9 @@ function show_defaults(): array {
     return [
         'id' => '', 'slug' => '', 'title' => '', 'author' => '', 'ownerName' => '', 'ownerEmail' => '', 'description' => '',
         'language' => 'en', 'category' => 'Arts', 'explicit' => false, 'type' => 'episodic', 'cover' => '', 'website' => '',
-        'accent' => '#3D5AFE', 'bg' => '', 'fg' => '', 'font' => 'sans', 'categories' => [], 'people' => [], 'links' => ['apple' => '', 'spotify' => '', 'youtube' => ''], 'guid' => '', 'newFeedUrl' => '',
+        'accent' => '#3D5AFE', 'bg' => '', 'fg' => '', 'font' => 'sans', 'categories' => [], 'people' => [],
+        'summary' => '', 'banner' => '', 'icon' => '', 'funding' => [], 'hideEmail' => false, 'locked' => true, 'block' => false, 'complete' => false,
+        'txt' => '', 'redirect' => false, 'pingedAt' => 0, 'links' => ['apple' => '', 'spotify' => '', 'youtube' => ''], 'guid' => '', 'newFeedUrl' => '',
         'copyright' => '', 'created' => 0,
     ];
 }
@@ -39,7 +41,7 @@ function episode_defaults(): array {
     return [
         'id' => '', 'show' => '', 'title' => '', 'slug' => '', 'description' => '', 'audio' => null, 'number' => null, 'season' => null,
         'kind' => 'full', 'explicit' => false, 'status' => 'draft', 'publishAt' => 0, 'youtube' => '', 'spotify' => '',
-        'guid' => '', 'people' => [], 'created' => 0, 'updated' => 0,
+        'guid' => '', 'people' => [], 'image' => '', 'transcript' => null, 'chapters' => '', 'created' => 0, 'updated' => 0,
     ];
 }
 
@@ -54,10 +56,10 @@ function ensure_dir(): void {
 /** media/ is public (audio and images are served directly by the web server), but never runs scripts. */
 function ensure_media(string $showId = ''): string {
     if (!is_dir(MEDIA_DIR)) mkdir(MEDIA_DIR, 0755, true);
-    if (!is_file(MEDIA_DIR . '/.htaccess')) {
+    if (!is_file(MEDIA_DIR . '/.htaccess') || !str_contains((string)file_get_contents(MEDIA_DIR . '/.htaccess'), 'vtt')) {
         file_put_contents(MEDIA_DIR . '/.htaccess',
             "<FilesMatch \"(?i)\\.(php\\d?|phtml|phar|pl|py|cgi|sh|shtml)$\">\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nDeny from all\n</IfModule>\n</FilesMatch>\n"
-            . "<IfModule mod_mime.c>\nAddType audio/mpeg .mp3\nAddType audio/mp4 .m4a\n</IfModule>\n");
+            . "<IfModule mod_mime.c>\nAddType audio/mpeg .mp3\nAddType audio/mp4 .m4a\nAddType text/vtt .vtt\nAddType application/x-subrip .srt\n</IfModule>\n");
         file_put_contents(MEDIA_DIR . '/index.html', '');
     }
     if ($showId === '') return MEDIA_DIR;
@@ -217,16 +219,137 @@ function fmt_bytes(int $b): string {
     return $b >= 1048576 ? round($b / 1048576, 1) . ' MB' : max(1, round($b / 1024)) . ' KB';
 }
 
-/** Plain text with blank lines between paragraphs and bare links → simple HTML. */
+/** Inline Markdown on already escaped text: **bold**, *italic*, `code`, [text](link), bare links. */
+function md_inline(string $t): string {
+    $links = [];
+    $t = (string)preg_replace_callback('~\[([^\]\n]+)\]\((https?://[^\s)]+)\)~', function ($m) use (&$links) {
+        $links[] = '<a href="' . $m[2] . '">' . $m[1] . '</a>';
+        return "\x01" . (count($links) - 1) . "\x01";
+    }, $t);
+    $t = (string)preg_replace('~https?://[^\s<\x01]+[^\s<.,;:!?)\]\'"\x01]~', '<a href="$0">$0</a>', $t);
+    $t = (string)preg_replace('~`([^`\n]+)`~', '<code>$1</code>', $t);
+    $t = (string)preg_replace('~\*\*(?=\S)(.+?)(?<=\S)\*\*~', '<strong>$1</strong>', $t);
+    $t = (string)preg_replace('~(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])~', '<em>$1</em>', $t);
+    $t = (string)preg_replace('~(?<![\w/])_(?=\S)([^_\n]+?)(?<=\S)_(?![\w/])~', '<em>$1</em>', $t);
+    return (string)preg_replace_callback("~\x01(\d+)\x01~", fn($m) => $links[(int)$m[1]], $t);
+}
+
+/** Show notes → HTML. Plain text works as before (blank lines make paragraphs); a little Markdown works too:
+ *  **bold**, *italic*, [links](https://…), lists with - or 1., headings with # or ##. */
 function text_html(string $t): string {
     $out = [];
-    foreach (preg_split("/\n{2,}/", trim($t)) ?: [] as $p) {
-        if (trim($p) === '') continue;
-        $p = h(trim($p));
-        $p = (string)preg_replace('~https?://[^\s<]+[^\s<.,;:!?)\]\'"]~', '<a href="$0">$0</a>', $p);
-        $out[] = '<p>' . nl2br($p, false) . '</p>';
+    foreach (preg_split("/\n{2,}/", trim(str_replace("\r", '', $t))) ?: [] as $block) {
+        if (trim($block) === '') continue;
+        $lines = explode("\n", h(trim($block)));
+        if (preg_match('/^#{1,3} /', $lines[0]) && count($lines) === 1) { $out[] = '<h3>' . md_inline((string)preg_replace('/^#{1,3} /', '', $lines[0])) . '</h3>'; continue; }
+        $isUl = !array_filter($lines, fn($l) => !preg_match('/^\s*[-*•] /', $l));
+        $isOl = !array_filter($lines, fn($l) => !preg_match('/^\s*\d+[.)] /', $l));
+        if ($isUl || $isOl) {
+            $items = array_map(fn($l) => '<li>' . md_inline((string)preg_replace($isUl ? '/^\s*[-*•] /' : '/^\s*\d+[.)] /', '', $l)) . '</li>', $lines);
+            $out[] = ($isUl ? '<ul>' : '<ol>') . implode('', $items) . ($isUl ? '</ul>' : '</ol>');
+            continue;
+        }
+        $out[] = '<p>' . implode("<br>\n", array_map('md_inline', $lines)) . '</p>';
     }
     return implode("\n", $out);
+}
+
+/** Show notes as plain text (for previews and search results). */
+function text_plain(string $t, int $max = 0): string {
+    $t = (string)preg_replace(['~\[([^\]]+)\]\([^)]+\)~', '~[*_`#]+~', '~^\s*[-•]\s+~m', '/\s+/'], ['$1', '', '', ' '], $t);
+    $t = trim($t);
+    return $max ? mb_strimwidth($t, 0, $max, '…') : $t;
+}
+
+/* ---------------- chapters and transcripts ---------------- */
+
+/** "0:00 Intro" or "1:02:03 Topic https://link" per line → [['start' => seconds, 'title' => …, 'url' => …], …] in order. */
+function parse_chapters(string $t): array {
+    $out = [];
+    foreach (explode("\n", str_replace("\r", '', $t)) as $line) {
+        if (!preg_match('/^\s*\(?((?:\d{1,2}:)?\d{1,2}:\d{2})\)?\s*[-–—:·]?\s*(.+?)\s*$/u', $line, $m)) continue;
+        $url = '';
+        if (preg_match('~\s(https?://\S+)$~', $m[2], $u)) { $url = $u[1]; $m[2] = trim(substr($m[2], 0, -strlen($u[0]))); }
+        if ($m[2] === '') continue;
+        $out[] = ['start' => parse_dur($m[1]), 'title' => mb_substr($m[2], 0, 200), 'url' => $url];
+    }
+    usort($out, fn($a, $b) => $a['start'] <=> $b['start']);
+    return $out;
+}
+
+function chapters_json(array $e): array {
+    return ['version' => '1.2.0', 'chapters' => array_map(fn($c) => array_filter(['startTime' => $c['start'], 'title' => $c['title'], 'url' => $c['url'] ?: null], fn($v) => $v !== null), parse_chapters($e['chapters']))];
+}
+
+/** Stores an uploaded VTT or SRT transcript. Returns ['file' => …, 'type' => …]. */
+function save_transcript(array $f, array $sh): array {
+    if (($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) throw new RuntimeException('The transcript didn\'t arrive. Please try again.');
+    if ((int)$f['size'] > 5 * 1024 * 1024) throw new RuntimeException('The transcript is larger than 5 MB.');
+    $txt = (string)file_get_contents($f['tmp_name']);
+    $txt = (string)preg_replace('/^\xEF\xBB\xBF/', '', $txt);
+    if (!mb_check_encoding($txt, 'UTF-8')) throw new RuntimeException('The transcript must be a UTF-8 text file.');
+    if (str_starts_with(ltrim($txt), 'WEBVTT')) [$ext, $type] = ['vtt', 'text/vtt'];
+    elseif (preg_match('/^\s*\d+\s*\n\s*\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->/', $txt)) [$ext, $type] = ['srt', 'application/x-subrip'];
+    else throw new RuntimeException('Transcripts must be WebVTT (.vtt) or SubRip (.srt) files.');
+    $name = 'transcript-' . substr(bin2hex(random_bytes(4)), 0, 6) . '.' . $ext;
+    if (file_put_contents(ensure_media($sh['id']) . '/' . $name, $txt) === false) throw new RuntimeException('Could not save the transcript.');
+    return ['file' => $name, 'type' => $type];
+}
+
+/** The transcript as readable paragraphs: [['t' => start seconds, 'speaker' => …, 'text' => …], …], consecutive lines of one speaker joined. */
+function transcript_paragraphs(array $sh, array $e, int $limit = 4000): array {
+    if (!is_array($e['transcript'])) return [];
+    $raw = (string)@file_get_contents(MEDIA_DIR . '/' . $sh['id'] . '/' . $e['transcript']['file']);
+    $out = [];
+    foreach (preg_split("/\n\s*\n/", str_replace("\r", '', $raw)) ?: [] as $cue) {
+        if (!preg_match('/(\d{1,2}:)?(\d{1,2}):(\d{2})[.,]\d{3}\s*-->/', $cue, $m)) continue;
+        $lines = array_values(array_filter(array_slice(explode("\n", $cue), 1), fn($l) => !str_contains($l, '-->') && trim($l) !== ''));
+        $text = trim(implode(' ', $lines));
+        $speaker = '';
+        if (preg_match('/^<v(?:\.[^ >]*)? ([^>]+)>/', $text, $v)) $speaker = trim($v[1]);
+        elseif (preg_match('/^([\p{L} .\'-]{2,30}):\s/u', $text, $v)) { $speaker = $v[1]; $text = substr($text, strlen($v[0])); }
+        $text = trim(strip_tags(html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+        if ($text === '') continue;
+        $t = (int)$m[1] * 3600 + (int)$m[2] * 60 + (int)$m[3];
+        $last = count($out) - 1;
+        if ($last >= 0 && $out[$last]['speaker'] === $speaker && mb_strlen($out[$last]['text']) < 600) $out[$last]['text'] .= ' ' . $text;
+        else $out[] = ['t' => $t, 'speaker' => $speaker, 'text' => $text];
+        if (count($out) >= $limit) break;
+    }
+    return $out;
+}
+
+/* ---------------- telling apps about new episodes ---------------- */
+
+const WEBSUB_HUB = 'https://pubsubhubbub.appspot.com/';
+
+/** Asks WebSub and the Podcast Index to fetch the feed now, so new episodes show up in minutes instead of hours. Best effort. */
+function ping_feed(array $sh): bool {
+    if (!function_exists('curl_init')) return false;
+    $feed = feed_url($sh);
+    $ok = false;
+    foreach ([[WEBSUB_HUB, http_build_query(['hub.mode' => 'publish', 'hub.url' => $feed])], ['https://api.podcastindex.org/api/1.0/hub/pubnotify?url=' . rawurlencode($feed), null]] as [$url, $post]) {
+        $h = curl_init($url);
+        curl_setopt_array($h, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 4, CURLOPT_CONNECTTIMEOUT => 3, CURLOPT_USERAGENT => 'tinyecho/' . VERSION, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS]
+            + ($post !== null ? [CURLOPT_POST => true, CURLOPT_POSTFIELDS => $post] : []));
+        curl_exec($h);
+        $code = (int)curl_getinfo($h, CURLINFO_HTTP_CODE);
+        $ok = $ok || ($code >= 200 && $code < 300);
+    }
+    return $ok;
+}
+
+/** Pings for shows whose newest live episode is newer than the last ping (scheduled ones included). */
+function ping_due(array $s): array {
+    $done = [];
+    foreach ($s['shows'] as $sh) {
+        $eps = show_episodes($s, $sh['id']);
+        if (!$eps || (int)$eps[0]['publishAt'] <= (int)$sh['pingedAt']) continue;
+        ping_feed($sh);
+        $done[] = $sh['id'];
+    }
+    if ($done) mutate(function (array &$x) use ($done) { foreach ($done as $id) if (isset($x['shows'][$id])) $x['shows'][$id]['pingedAt'] = time(); });
+    return $done;
 }
 
 function youtube_id(string $u): string {
@@ -281,6 +404,12 @@ function feed_url(array $sh): string { return base_url() . rawurlencode($sh['slu
 function episode_url(array $sh, array $e): string { return show_url($sh) . rawurlencode($e['slug']); }
 function media_url(array $sh, string $file): string { return base_url() . 'media/' . rawurlencode($sh['id']) . '/' . rawurlencode($file); }
 function cover_url(array $sh): string { return $sh['cover'] !== '' ? media_url($sh, $sh['cover']) : ''; }
+function banner_url(array $sh): string { return $sh['banner'] !== '' ? media_url($sh, $sh['banner']) : ''; }
+/** The small icon for browser tabs and home screens: its own, else the cover. */
+function icon_url(array $sh): string { return $sh['icon'] !== '' ? media_url($sh, $sh['icon']) : cover_url($sh); }
+function site_icon_url(array $s): string { return $s['settings']['siteIcon'] !== '' ? base_url() . 'media/_site/' . rawurlencode($s['settings']['siteIcon']) : ''; }
+/** The one-line description: its own, else the start of the description. */
+function show_summary(array $sh): string { return $sh['summary'] !== '' ? $sh['summary'] : text_plain($sh['description'], 160); }
 
 /** The enclosure points at a counting address that forwards to the file. */
 function play_url(array $sh, array $e): string {
@@ -323,6 +452,11 @@ function show_categories(array $sh): array {
     foreach ((array)$sh['categories'] as $c) if ($c !== '' && !in_array($c, $out, true)) $out[] = $c;
     return array_slice($out, 0, 3);
 }
+
+const LANGUAGES = ['de' => 'German', 'en' => 'English', 'en-GB' => 'English (UK)', 'en-US' => 'English (US)', 'ja' => 'Japanese', 'fr' => 'French', 'es' => 'Spanish', 'it' => 'Italian',
+    'nl' => 'Dutch', 'pt' => 'Portuguese', 'pt-BR' => 'Portuguese (Brazil)', 'pl' => 'Polish', 'cs' => 'Czech', 'da' => 'Danish', 'sv' => 'Swedish', 'nb' => 'Norwegian', 'fi' => 'Finnish',
+    'tr' => 'Turkish', 'el' => 'Greek', 'hu' => 'Hungarian', 'ro' => 'Romanian', 'uk' => 'Ukrainian', 'ru' => 'Russian', 'ar' => 'Arabic', 'he' => 'Hebrew', 'fa' => 'Persian',
+    'hi' => 'Hindi', 'zh' => 'Chinese', 'zh-TW' => 'Chinese (Traditional)', 'ko' => 'Korean', 'th' => 'Thai', 'vi' => 'Vietnamese', 'id' => 'Indonesian', 'ms' => 'Malay', 'tl' => 'Tagalog', 'sw' => 'Swahili'];
 
 /* People (Podcasting 2.0 podcast:person): a show keeps a list; hosts appear on the whole feed, anyone can be added to an episode. */
 const PERSON_ROLES = ['host' => ['Host', 'cast'], 'co-host' => ['Co-host', 'cast'], 'guest' => ['Guest', 'cast'], 'producer' => ['Producer', 'creative direction'],
@@ -466,9 +600,13 @@ function save_cover(array $f, array $sh, string $prefix = 'cover'): array {
     if ($ext === '') throw new RuntimeException('Images must be JPEG or PNG.');
     [$w, $hgt] = $info;
     $warn = '';
-    if ($prefix === 'cover') {
+    if ($prefix === 'cover' || $prefix === 'episode') {
         if ($w !== $hgt) $warn = "The image is $w × $hgt px. Apple and Spotify want a square image.";
         elseif ($w < 1400 || $w > 3000) $warn = "The image is $w px wide. Apple wants between 1400 and 3000 px.";
+    } elseif ($prefix === 'banner') {
+        if (abs($w / max(1, $hgt) - 3) > 0.2) $warn = "The banner is $w × $hgt px. It looks best at 3:1, for example 1500 × 500 px.";
+    } elseif ($prefix === 'icon' && ($w !== $hgt || $w < 180)) {
+        $warn = "The icon is $w × $hgt px. A square of at least 192 px works best.";
     }
     $name = $prefix . '-' . substr(bin2hex(random_bytes(4)), 0, 6) . '.' . $ext;
     $dst = ensure_media($sh['id']) . '/' . $name;
@@ -489,6 +627,11 @@ function cdata(string $v): string {
 
 function episode_html(array $e): string {
     $html = text_html($e['description']);
+    // timestamps in the notes: Apple, Spotify and many apps make them clickable
+    $ch = parse_chapters($e['chapters']);
+    if ($ch && !preg_match('/\b\d{1,2}:\d{2}\b/', $e['description'])) {
+        $html .= "\n<p>" . implode("<br>\n", array_map(fn($c) => fmt_dur($c['start']) . ' ' . h($c['title']), $ch)) . '</p>';
+    }
     $more = [];
     if ($e['youtube'] !== '') $more[] = '<a href="' . h($e['youtube']) . '">Watch on YouTube</a>';
     if ($e['spotify'] !== '') $more[] = '<a href="' . h($e['spotify']) . '">Watch on Spotify</a>';
@@ -507,13 +650,14 @@ function build_feed(array $s, array $sh): string {
     $o[] = '<title>' . x($sh['title']) . '</title>';
     $o[] = '<link>' . x($link) . '</link>';
     $o[] = '<atom:link href="' . x($self) . '" rel="self" type="application/rss+xml"/>';
+    $o[] = '<atom:link href="' . WEBSUB_HUB . '" rel="hub"/>';
     $o[] = '<description>' . cdata(text_html($sh['description'])) . '</description>';
     $o[] = '<language>' . x($sh['language']) . '</language>';
     if ($sh['copyright'] !== '') $o[] = '<copyright>' . x($sh['copyright']) . '</copyright>';
     $o[] = '<generator>tinyecho ' . VERSION . '</generator>';
     if ($eps) $o[] = '<lastBuildDate>' . date(DATE_RSS, (int)$eps[0]['publishAt']) . '</lastBuildDate>';
     $o[] = '<itunes:author>' . x($sh['author']) . '</itunes:author>';
-    $o[] = '<itunes:owner><itunes:name>' . x($sh['ownerName'] ?: $sh['author']) . '</itunes:name><itunes:email>' . x($sh['ownerEmail']) . '</itunes:email></itunes:owner>';
+    $o[] = '<itunes:owner><itunes:name>' . x($sh['ownerName'] ?: $sh['author']) . '</itunes:name>' . (!$sh['hideEmail'] && $sh['ownerEmail'] !== '' ? '<itunes:email>' . x($sh['ownerEmail']) . '</itunes:email>' : '') . '</itunes:owner>';
     if ($sh['cover'] !== '') {
         $o[] = '<itunes:image href="' . x(cover_url($sh)) . '"/>';
         $o[] = '<image><url>' . x(cover_url($sh)) . '</url><title>' . x($sh['title']) . '</title><link>' . x($link) . '</link></image>';
@@ -526,7 +670,11 @@ function build_feed(array $s, array $sh): string {
     $o[] = '<itunes:type>' . x($sh['type']) . '</itunes:type>';
     if ($sh['newFeedUrl'] !== '') $o[] = '<itunes:new-feed-url>' . x($sh['newFeedUrl']) . '</itunes:new-feed-url>';
     if ($sh['guid'] !== '') $o[] = '<podcast:guid>' . x($sh['guid']) . '</podcast:guid>';
-    if ($sh['ownerEmail'] !== '') $o[] = '<podcast:locked owner="' . x($sh['ownerEmail']) . '">yes</podcast:locked>';
+    $o[] = '<podcast:locked' . (!$sh['hideEmail'] && $sh['ownerEmail'] !== '' ? ' owner="' . x($sh['ownerEmail']) . '"' : '') . '>' . ($sh['locked'] ? 'yes' : 'no') . '</podcast:locked>';
+    if ($sh['block']) $o[] = '<itunes:block>Yes</itunes:block>';
+    if ($sh['complete']) $o[] = '<itunes:complete>Yes</itunes:complete>';
+    if ($sh['txt'] !== '') $o[] = '<podcast:txt purpose="verify">' . x($sh['txt']) . '</podcast:txt>';
+    foreach ((array)$sh['funding'] as $f) if ($f['url'] !== '') $o[] = '<podcast:funding url="' . x($f['url']) . '">' . x($f['label'] ?: 'Support the show') . '</podcast:funding>';
     foreach ($sh['people'] as $p) if ($p['role'] !== 'guest') $o[] = person_tag($sh, $p);
     foreach ($eps as $e) {
         $o[] = '<item>';
@@ -538,6 +686,9 @@ function build_feed(array $s, array $sh): string {
         $o[] = '<description>' . cdata($html) . '</description>';
         $o[] = '<content:encoded>' . cdata($html) . '</content:encoded>';
         $o[] = '<enclosure url="' . x(play_url($sh, $e)) . '" length="' . (int)$e['audio']['size'] . '" type="' . x($e['audio']['type']) . '"/>';
+        if ($e['image'] !== '') $o[] = '<itunes:image href="' . x(media_url($sh, $e['image'])) . '"/>';
+        if (parse_chapters($e['chapters'])) $o[] = '<podcast:chapters url="' . x(show_url($sh) . 'chapters/' . $e['id'] . '.json') . '" type="application/json+chapters"/>';
+        if (is_array($e['transcript'])) $o[] = '<podcast:transcript url="' . x(media_url($sh, $e['transcript']['file'])) . '" type="' . x($e['transcript']['type']) . '" language="' . x($sh['language']) . '"/>';
         if ((int)($e['audio']['duration'] ?? 0) > 0) $o[] = '<itunes:duration>' . (int)$e['audio']['duration'] . '</itunes:duration>';
         $o[] = '<itunes:episodeType>' . x($e['kind']) . '</itunes:episodeType>';
         if ($e['number'] !== null) $o[] = '<itunes:episode>' . (int)$e['number'] . '</itunes:episode>';
@@ -566,6 +717,8 @@ function episode_json(array $sh, array $e): array {
         'published' => date(DATE_ATOM, (int)$e['publishAt']), 'duration' => (int)($e['audio']['duration'] ?? 0),
         'description' => $e['description'], 'descriptionHtml' => text_html($e['description']),
         'audio' => play_url($sh, $e), 'audioType' => $e['audio']['type'], 'audioSize' => (int)$e['audio']['size'],
+        'image' => $e['image'] !== '' ? media_url($sh, $e['image']) : cover_url($sh),
+        'chapters' => parse_chapters($e['chapters']), 'transcript' => is_array($e['transcript']) ? media_url($sh, $e['transcript']['file']) : null,
         'page' => episode_url($sh, $e), 'embed' => show_url($sh) . 'embed/' . rawurlencode($e['slug']),
         'people' => array_map(fn($p) => person_json($sh, $p), episode_people($sh, $e)), 'youtube' => $e['youtube'], 'youtubeId' => youtube_id($e['youtube']), 'spotify' => $e['spotify'],
     ];
@@ -574,7 +727,8 @@ function episode_json(array $sh, array $e): array {
 function show_json(array $s, array $sh): array {
     return [
         'show' => [
-            'title' => $sh['title'], 'author' => $sh['author'], 'description' => $sh['description'], 'descriptionHtml' => text_html($sh['description']),
+            'title' => $sh['title'], 'author' => $sh['author'], 'summary' => show_summary($sh), 'banner' => banner_url($sh), 'icon' => icon_url($sh),
+            'funding' => array_values(array_filter((array)$sh['funding'], fn($f) => $f['url'] !== '')), 'description' => $sh['description'], 'descriptionHtml' => text_html($sh['description']),
             'language' => $sh['language'], 'cover' => cover_url($sh), 'feed' => feed_url($sh), 'page' => show_url($sh), 'website' => $sh['website'],
             'links' => (object)array_filter($sh['links']), 'accent' => $sh['accent'], 'background' => $sh['bg'], 'text' => $sh['fg'], 'font' => $sh['font'],
             'categories' => show_categories($sh), 'follow' => show_url($sh) . 'follow', 'embed' => show_url($sh) . 'embed',

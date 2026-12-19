@@ -13,6 +13,8 @@ set_time_limit(300);
 cleanup_retired($s);
 
 $log = ['uploads: ' . clean_uploads() . ' removed'];
+// scheduled episodes that went live: tell WebSub and the Podcast Index
+$log[] = 'pings: ' . count(ping_due(load_state()));
 // the location database comes out once a month; refresh it a few days in
 require_once __DIR__ . '/geo.php';
 if (geo_ready() && ($s['geo']['month'] ?? '') !== date('Y-m') && (int)date('j') >= 3) {

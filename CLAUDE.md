@@ -22,6 +22,8 @@ tinyecho is "a tiny podcast host for your own server": a small self-hosted PHP a
 - **The feed must not break podcast apps:** a show's feed address and an episode's `guid` never change on their own. `podcast:guid` is fixed when a show is created. Check feed changes with `xmllint` and keep the Apple tags valid.
 - **Listeners' privacy:** download counting stores a daily-salted hash, never an IP address. The IP is only used for the location lookup and then dropped; stats keep country and region counts only. Public pages load nothing from third parties except a YouTube embed (youtube-nocookie) when an episode has a video.
 - **DB-IP attribution:** the location data is CC BY 4.0. Keep the "IP Geolocation by DB-IP" link wherever locations are shown.
+- **Show notes are a small Markdown subset** (`text_html()`): plain text must keep rendering exactly as before. Chapters come from "time title" lines (`parse_chapters()`), served as JSON at `/SHOW/chapters/ID.json`; transcripts are VTT/SRT files in `media/`.
+- **Pings** (`ping_feed()`, WebSub hub + Podcast Index pubnotify) are best effort with short timeouts; never let them block or fail a save.
 - **People in the feed:** item-level `podcast:person` tags replace the show's in apps, so `episode_people()` repeats the regular crew when only guests are picked.
 - Keep it dependency-free: plain PHP 8.1+ (curl, mbstring, zip, gd's `getimagesize`), vanilla JS, plain CSS. No external fonts or scripts.
 
@@ -35,6 +37,8 @@ tinyecho is "a tiny podcast host for your own server": a small self-hosted PHP a
 | `lib.php` | Storage (`mutate()` with file lock), auth, CSRF, shows/episodes, people, looks (`theme_css()`), uploads, feed builder, stats, updater |
 | `geo.php` | Pure-PHP MMDB reader for DB-IP City Lite (`data/geo/city.mmdb`), monthly download, country flags. Loaded only when needed |
 | `assets/admin.js` | Chunked uploader (reads the length in the browser), slug helper, looks preview, copy and confirm |
+| `assets/wordmark.svg` | The logo: Roboto Flex outlines (OFL), "tiny" at weight 800 filled with `var(--accent)`, "echo" at 640/470/300/150 with falling opacity in `currentColor`. Made with fontTools from the variable font (instancer + SVGPathPen); remake it the same way rather than editing paths |
+| `assets/admin.webmanifest`, `assets/icon-*.png` | Home-screen app for the admin area |
 | `assets/player.js` | The public player: one audio element per page, every `[data-src]` button plays into the `[data-player]` bar |
 | `assets/admin.css`, `assets/site.css` | Admin and public styles (light and dark) |
 
