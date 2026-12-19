@@ -2,7 +2,7 @@
 declare(strict_types=1);
 if (!defined('TE')) { http_response_code(404); exit; }
 
-const VERSION = '0.1.1';
+const VERSION = '0.2.0';
 const DEFAULT_REPO = '';   // e.g. 'yourname/tinyecho', used when Settings → Updates is empty
 const DATA_DIR = __DIR__ . '/data';
 const MEDIA_DIR = __DIR__ . '/media';
@@ -22,6 +22,7 @@ function defaults(): array {
         'settings' => ['siteTitle' => '', 'listShows' => true, 'timezone' => '', 'updateRepo' => '', 'autoUpdate' => false],
         'shows' => [], 'episodes' => [],
         'update' => ['checkedAt' => 0, 'latest' => null, 'log' => [], 'cleaned' => ''],
+        'geo' => ['month' => '', 'at' => 0, 'error' => ''],
     ];
 }
 
@@ -29,7 +30,7 @@ function show_defaults(): array {
     return [
         'id' => '', 'slug' => '', 'title' => '', 'author' => '', 'ownerName' => '', 'ownerEmail' => '', 'description' => '',
         'language' => 'en', 'category' => 'Arts', 'explicit' => false, 'type' => 'episodic', 'cover' => '', 'website' => '',
-        'accent' => '#3D5AFE', 'links' => ['apple' => '', 'spotify' => '', 'youtube' => ''], 'guid' => '', 'newFeedUrl' => '',
+        'accent' => '#3D5AFE', 'bg' => '', 'fg' => '', 'font' => 'sans', 'categories' => [], 'people' => [], 'links' => ['apple' => '', 'spotify' => '', 'youtube' => ''], 'guid' => '', 'newFeedUrl' => '',
         'copyright' => '', 'created' => 0,
     ];
 }
@@ -38,7 +39,7 @@ function episode_defaults(): array {
     return [
         'id' => '', 'show' => '', 'title' => '', 'slug' => '', 'description' => '', 'audio' => null, 'number' => null, 'season' => null,
         'kind' => 'full', 'explicit' => false, 'status' => 'draft', 'publishAt' => 0, 'youtube' => '', 'spotify' => '',
-        'guid' => '', 'created' => 0, 'updated' => 0,
+        'guid' => '', 'people' => [], 'created' => 0, 'updated' => 0,
     ];
 }
 
@@ -72,7 +73,7 @@ function load_state(): array {
     $s = json_decode(substr($raw, strpos($raw, "\n") + 1), true);
     if (!is_array($s)) return $d;
     $s += $d;
-    foreach (['auth', 'secrets', 'settings', 'update'] as $k) $s[$k] = (is_array($s[$k]) ? $s[$k] : []) + $d[$k];
+    foreach (['auth', 'secrets', 'settings', 'update', 'geo'] as $k) $s[$k] = (is_array($s[$k]) ? $s[$k] : []) + $d[$k];
     foreach ($s['shows'] as &$sh) { $sh += show_defaults(); $sh['links'] = (array)$sh['links'] + show_defaults()['links']; }
     unset($sh);
     foreach ($s['episodes'] as &$e) $e += episode_defaults();
@@ -316,6 +317,72 @@ function split_category(string $c): array {
     return [$main, in_array($sub, APPLE_CATEGORIES[$main], true) ? $sub : ''];
 }
 
+/** The main category first, then up to two more. Apple only reads the first. */
+function show_categories(array $sh): array {
+    $out = [$sh['category']];
+    foreach ((array)$sh['categories'] as $c) if ($c !== '' && !in_array($c, $out, true)) $out[] = $c;
+    return array_slice($out, 0, 3);
+}
+
+/* People (Podcasting 2.0 podcast:person): a show keeps a list; hosts appear on the whole feed, anyone can be added to an episode. */
+const PERSON_ROLES = ['host' => ['Host', 'cast'], 'co-host' => ['Co-host', 'cast'], 'guest' => ['Guest', 'cast'], 'producer' => ['Producer', 'creative direction'],
+                      'editor' => ['Editor', 'audio post-production'], 'composer' => ['Composer', 'music production'], 'cover art designer' => ['Cover art designer', 'visuals']];
+
+function person_img(array $sh, array $p): string { return $p['img'] !== '' ? media_url($sh, $p['img']) : ''; }
+
+function person_tag(array $sh, array $p): string {
+    $role = isset(PERSON_ROLES[$p['role']]) ? $p['role'] : 'host';
+    $img = person_img($sh, $p);
+    return '<podcast:person group="' . x(PERSON_ROLES[$role][1]) . '" role="' . x($role) . '"' . ($img !== '' ? ' img="' . x($img) . '"' : '')
+        . ($p['href'] !== '' ? ' href="' . x($p['href']) . '"' : '') . '>' . x($p['name']) . '</podcast:person>';
+}
+
+function person_json(array $sh, array $p): array {
+    return ['name' => $p['name'], 'role' => $p['role'], 'roleLabel' => PERSON_ROLES[$p['role']][0] ?? 'Host', 'image' => person_img($sh, $p), 'link' => $p['href']];
+}
+
+function person_by_id(array $sh, string $id): ?array {
+    foreach ($sh['people'] as $p) if ($p['id'] === $id) return $p;
+    return null;
+}
+
+/** Everyone in an episode, in the show's order. Nobody picked: [] (the show's lineup applies). Only guests picked: the regular crew plus them.
+ *  Item-level podcast:person tags replace the show's in apps, so the regular crew has to be repeated. */
+function episode_people(array $sh, array $e): array {
+    $picked = array_values(array_filter($sh['people'], fn($p) => in_array($p['id'], (array)$e['people'], true)));
+    if (!$picked) return [];
+    $onlyGuests = !array_filter($picked, fn($p) => $p['role'] !== 'guest');
+    return array_values(array_filter($sh['people'], fn($p) => in_array($p, $picked, true) || ($onlyGuests && $p['role'] !== 'guest')));
+}
+
+/* ---------------- looks ---------------- */
+
+const FONTS = [
+    'sans' => ['Sans', 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'],
+    'serif' => ['Serif', 'ui-serif, "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif'],
+    'rounded' => ['Rounded', 'ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", system-ui, sans-serif'],
+    'mono' => ['Mono', 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace'],
+];
+
+/** Black or white, whichever reads better on $hex. */
+function ink_for(string $hex): string {
+    $c = array_map(fn($h) => hexdec($h) / 255, str_split(ltrim($hex, '#'), 2));
+    $l = array_map(fn($v) => $v <= 0.03928 ? $v / 12.92 : (($v + 0.055) / 1.055) ** 2.4, $c);
+    $lum = 0.2126 * $l[0] + 0.7152 * $l[1] + 0.0722 * $l[2];
+    return $lum > 0.4 ? '#111111' : '#FFFFFF';
+}
+
+/** CSS custom properties for a show's pages. Empty colors follow the visitor's light or dark mode. */
+function theme_css(?array $sh): string {
+    $accent = $sh ? clean_color($sh['accent'], '#3D5AFE') : '#3D5AFE';
+    $v = ['--accent:' . $accent, '--accent-ink:' . ink_for($accent), '--font:' . (FONTS[$sh['font'] ?? 'sans'][1] ?? FONTS['sans'][1])];
+    $bg = $sh ? clean_color($sh['bg'], '') : '';
+    $fg = $sh ? clean_color($sh['fg'], '') : '';
+    if ($bg !== '') { $v[] = '--bg:' . $bg; $v[] = 'color-scheme:' . (ink_for($bg) === '#FFFFFF' ? 'dark' : 'light'); if ($fg === '') $fg = ink_for($bg) === '#FFFFFF' ? '#F2F2F0' : '#161616'; }
+    if ($fg !== '') $v[] = '--fg:' . $fg;
+    return ':root{' . implode(';', $v) . '}';
+}
+
 /** What a show still needs before Apple and Spotify accept the feed. */
 function show_problems(array $sh): array {
     $p = [];
@@ -389,19 +456,21 @@ function delete_media(array $sh, ?string $file): void {
 }
 
 /** Stores an uploaded cover image (from $_FILES). Returns [file name, warning]. */
-function save_cover(array $f, array $sh): array {
+function save_cover(array $f, array $sh, string $prefix = 'cover'): array {
     if (($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) throw new RuntimeException(match ((int)($f['error'] ?? 0)) {
         UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'The image is larger than your server allows.',
         default => 'The image didn\'t arrive. Please try again.',
     });
     $info = @getimagesize($f['tmp_name']);
     $ext = match ($info[2] ?? 0) { IMAGETYPE_JPEG => 'jpg', IMAGETYPE_PNG => 'png', default => '' };
-    if ($ext === '') throw new RuntimeException('Cover art must be a JPEG or PNG.');
+    if ($ext === '') throw new RuntimeException('Images must be JPEG or PNG.');
     [$w, $hgt] = $info;
     $warn = '';
-    if ($w !== $hgt) $warn = "The image is $w × $hgt px. Apple and Spotify want a square image.";
-    elseif ($w < 1400 || $w > 3000) $warn = "The image is $w px wide. Apple wants between 1400 and 3000 px.";
-    $name = 'cover-' . substr(bin2hex(random_bytes(4)), 0, 6) . '.' . $ext;
+    if ($prefix === 'cover') {
+        if ($w !== $hgt) $warn = "The image is $w × $hgt px. Apple and Spotify want a square image.";
+        elseif ($w < 1400 || $w > 3000) $warn = "The image is $w px wide. Apple wants between 1400 and 3000 px.";
+    }
+    $name = $prefix . '-' . substr(bin2hex(random_bytes(4)), 0, 6) . '.' . $ext;
     $dst = ensure_media($sh['id']) . '/' . $name;
     if (!move_uploaded_file($f['tmp_name'], $dst)) throw new RuntimeException('Could not save the image.');
     @chmod($dst, 0644);
@@ -449,12 +518,16 @@ function build_feed(array $s, array $sh): string {
         $o[] = '<itunes:image href="' . x(cover_url($sh)) . '"/>';
         $o[] = '<image><url>' . x(cover_url($sh)) . '</url><title>' . x($sh['title']) . '</title><link>' . x($link) . '</link></image>';
     }
-    $o[] = $sub !== '' ? '<itunes:category text="' . x($cat) . '"><itunes:category text="' . x($sub) . '"/></itunes:category>' : '<itunes:category text="' . x($cat) . '"/>';
+    foreach (show_categories($sh) as $c) {
+        [$cat, $sub] = split_category($c);
+        $o[] = $sub !== '' ? '<itunes:category text="' . x($cat) . '"><itunes:category text="' . x($sub) . '"/></itunes:category>' : '<itunes:category text="' . x($cat) . '"/>';
+    }
     $o[] = '<itunes:explicit>' . ($sh['explicit'] ? 'true' : 'false') . '</itunes:explicit>';
     $o[] = '<itunes:type>' . x($sh['type']) . '</itunes:type>';
     if ($sh['newFeedUrl'] !== '') $o[] = '<itunes:new-feed-url>' . x($sh['newFeedUrl']) . '</itunes:new-feed-url>';
     if ($sh['guid'] !== '') $o[] = '<podcast:guid>' . x($sh['guid']) . '</podcast:guid>';
     if ($sh['ownerEmail'] !== '') $o[] = '<podcast:locked owner="' . x($sh['ownerEmail']) . '">yes</podcast:locked>';
+    foreach ($sh['people'] as $p) if ($p['role'] !== 'guest') $o[] = person_tag($sh, $p);
     foreach ($eps as $e) {
         $o[] = '<item>';
         $o[] = '<title>' . x($e['title']) . '</title>';
@@ -472,11 +545,19 @@ function build_feed(array $s, array $sh): string {
         $o[] = '<itunes:explicit>' . ($e['explicit'] ? 'true' : 'false') . '</itunes:explicit>';
         if ($e['number'] !== null) $o[] = '<podcast:episode>' . (int)$e['number'] . '</podcast:episode>';
         if ($e['season'] !== null) $o[] = '<podcast:season>' . (int)$e['season'] . '</podcast:season>';
+        foreach (episode_people($sh, $e) as $p) $o[] = person_tag($sh, $p);
         $o[] = '</item>';
     }
     $o[] = '</channel>';
     $o[] = '</rss>';
     return implode("\n", $o) . "\n";
+}
+
+/** HTML to paste into a website: the newest episodes, or one episode. */
+function embed_code(array $sh, ?array $e = null): string {
+    $src = show_url($sh) . 'embed' . ($e ? '/' . rawurlencode($e['slug']) : '');
+    $title = $e ? $e['title'] . ' · ' . $sh['title'] : $sh['title'];
+    return '<iframe src="' . h($src) . '" title="' . h($title) . '" width="100%" height="' . ($e ? 168 : 430) . '" style="border:0;border-radius:14px;max-width:760px" loading="lazy"></iframe>';
 }
 
 function episode_json(array $sh, array $e): array {
@@ -485,7 +566,8 @@ function episode_json(array $sh, array $e): array {
         'published' => date(DATE_ATOM, (int)$e['publishAt']), 'duration' => (int)($e['audio']['duration'] ?? 0),
         'description' => $e['description'], 'descriptionHtml' => text_html($e['description']),
         'audio' => play_url($sh, $e), 'audioType' => $e['audio']['type'], 'audioSize' => (int)$e['audio']['size'],
-        'page' => episode_url($sh, $e), 'youtube' => $e['youtube'], 'youtubeId' => youtube_id($e['youtube']), 'spotify' => $e['spotify'],
+        'page' => episode_url($sh, $e), 'embed' => show_url($sh) . 'embed/' . rawurlencode($e['slug']),
+        'people' => array_map(fn($p) => person_json($sh, $p), episode_people($sh, $e)), 'youtube' => $e['youtube'], 'youtubeId' => youtube_id($e['youtube']), 'spotify' => $e['spotify'],
     ];
 }
 
@@ -494,7 +576,9 @@ function show_json(array $s, array $sh): array {
         'show' => [
             'title' => $sh['title'], 'author' => $sh['author'], 'description' => $sh['description'], 'descriptionHtml' => text_html($sh['description']),
             'language' => $sh['language'], 'cover' => cover_url($sh), 'feed' => feed_url($sh), 'page' => show_url($sh), 'website' => $sh['website'],
-            'links' => (object)array_filter($sh['links']), 'accent' => $sh['accent'],
+            'links' => (object)array_filter($sh['links']), 'accent' => $sh['accent'], 'background' => $sh['bg'], 'text' => $sh['fg'], 'font' => $sh['font'],
+            'categories' => show_categories($sh), 'follow' => show_url($sh) . 'follow', 'embed' => show_url($sh) . 'embed',
+            'people' => array_map(fn($p) => person_json($sh, $p), $sh['people']),
         ],
         'episodes' => array_map(fn($e) => episode_json($sh, $e), show_episodes($s, $sh['id'])),
         'generator' => 'tinyecho ' . VERSION,
@@ -513,7 +597,7 @@ function count_download(string $episodeId): void {
     $fh = fopen(DATA_DIR . '/.stats-lock', 'c');
     flock($fh, LOCK_EX);
     try {
-        $st = side_load(STATS_FILE, ['days' => [], 'seen' => ['day' => '', 'salt' => '', 'keys' => []], 'apps' => []]);
+        $st = load_stats();
         $day = date('Y-m-d');
         if ($st['seen']['day'] !== $day) $st['seen'] = ['day' => $day, 'salt' => bin2hex(random_bytes(16)), 'keys' => []];
         $key = substr(hash('sha256', $st['seen']['salt'] . '|' . ($_SERVER['REMOTE_ADDR'] ?? '') . '|' . $ua . '|' . $episodeId), 0, 20);
@@ -522,6 +606,23 @@ function count_download(string $episodeId): void {
         $st['days'][$day][$episodeId] = (int)($st['days'][$day][$episodeId] ?? 0) + 1;
         $app = listener_app($ua);
         $st['apps'][$app] = (int)($st['apps'][$app] ?? 0) + 1;
+        $dev = listener_device($ua);
+        $st['devices'][$dev] = (int)($st['devices'][$dev] ?? 0) + 1;
+        $st['hours'][(int)date('G')] = (int)($st['hours'][(int)date('G')] ?? 0) + 1;
+        $st['weekdays'][(int)date('N')] = (int)($st['weekdays'][(int)date('N')] ?? 0) + 1;
+        // Spotify fetches the file from its own servers, so its location says nothing about listeners
+        if ($app !== 'Spotify') {
+            require_once __DIR__ . '/geo.php';
+            $g = geo_lookup((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+            if ($g) {
+                $c = &$st['geo'][$g['cc']];
+                $c = (is_array($c) ? $c : ['n' => $g['country'], 'c' => 0, 'r' => []]);
+                $c['n'] = $g['country']; $c['c']++;
+                $r = $g['region'] !== '' ? $g['region'] : '?';
+                $c['r'][$r] = (int)($c['r'][$r] ?? 0) + 1;
+                unset($c);
+            }
+        }
         side_save(STATS_FILE, $st);
     } finally {
         flock($fh, LOCK_UN);
@@ -537,8 +638,23 @@ function listener_app(string $ua): string {
     return preg_match('/Mozilla|Chrome|Safari|Firefox/i', $ua) ? 'Web browser' : 'Other';
 }
 
+function listener_device(string $ua): string {
+    return match (true) {
+        (bool)preg_match('/Alexa|Echo|Sonos|HomePod|CarPlay|Android ?Auto/i', $ua) => 'Speaker or car',
+        (bool)preg_match('/watchOS|Apple ?Watch/i', $ua) => 'Apple Watch',
+        (bool)preg_match('/iPhone|iPad|iPod|iOS|Castro/i', $ua) => 'iPhone or iPad',
+        (bool)preg_match('/Android|AntennaPod|Podcast ?Addict/i', $ua) => 'Android',
+        (bool)preg_match('/^Spotify/i', $ua) => 'Spotify servers',
+        (bool)preg_match('/Macintosh|Mac OS X|macOS/i', $ua) => 'Mac',
+        (bool)preg_match('/CFNetwork|Darwin|AppleCoreMedia/i', $ua) => 'Apple device',
+        (bool)preg_match('/Windows/i', $ua) => 'Windows',
+        (bool)preg_match('/CrOS|Linux/i', $ua) => 'Linux or ChromeOS',
+        default => 'Other',
+    };
+}
+
 function load_stats(): array {
-    return side_load(STATS_FILE, ['days' => [], 'seen' => ['day' => '', 'salt' => '', 'keys' => []], 'apps' => []]);
+    return side_load(STATS_FILE, ['days' => [], 'seen' => ['day' => '', 'salt' => '', 'keys' => []], 'apps' => [], 'devices' => [], 'hours' => [], 'weekdays' => [], 'geo' => []]);
 }
 
 /** Totals per episode, and per day for the last $days days. */
@@ -549,7 +665,7 @@ function stats_summary(array $st, int $days = 30): array {
         $per[$id] = ($per[$id] ?? 0) + (int)$n;
         if (isset($daily[$day])) $daily[$day] += (int)$n;
     }
-    return ['perEpisode' => $per, 'daily' => $daily, 'apps' => $st['apps']];
+    return ['perEpisode' => $per, 'daily' => $daily, 'apps' => $st['apps'], 'devices' => $st['devices'], 'hours' => $st['hours'], 'weekdays' => $st['weekdays'], 'geo' => $st['geo']];
 }
 
 /* ---------------- updates (same mechanism as in slowww) ---------------- */

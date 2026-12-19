@@ -28,6 +28,30 @@
     if (msg && !confirm(msg)) e.preventDefault();
   });
 
+  // Long actions: show that something is happening
+  document.addEventListener('submit', e => {
+    const b = e.submitter;
+    if (!e.defaultPrevented && b && b.dataset.busy) setTimeout(() => { b.disabled = true; b.textContent = b.dataset.busy; });
+  });
+
+  // Looks: own colors on or off, and a small live preview
+  const looks = $('.looks');
+  if (looks) {
+    const tog = $('[data-toggle=colors]', looks), box = $('[data-colors]', looks), pv = $('[data-preview]', looks);
+    const fontMap = {};
+    $('select[name=font]', looks).querySelectorAll('option').forEach(o => { fontMap[o.value] = o.style.fontFamily; });
+    const paint = () => {
+      const own = tog.checked;
+      box.hidden = !own;
+      const bg = own ? $('input[name=bg]', looks).value : '', fg = own ? $('input[name=fg]', looks).value : '';
+      pv.style.background = bg || ''; pv.style.color = fg || '';
+      pv.style.setProperty('--pv-accent', $('input[name=accent]', looks).value);
+      pv.style.fontFamily = fontMap[$('select[name=font]', looks).value] || '';
+    };
+    looks.addEventListener('input', paint); looks.addEventListener('change', paint);
+    paint();
+  }
+
   // Short names follow the title until you edit them yourself
   const slugify = t => t.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss')
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
