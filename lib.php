@@ -2,7 +2,7 @@
 declare(strict_types=1);
 if (!defined('TE')) { http_response_code(404); exit; }
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.1';
 const DEFAULT_REPO = '';   // e.g. 'yourname/tinyecho', used when Settings → Updates is empty
 const DATA_DIR = __DIR__ . '/data';
 const MEDIA_DIR = __DIR__ . '/media';

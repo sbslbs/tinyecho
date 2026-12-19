@@ -2,6 +2,10 @@
 
 All notable changes to tinyecho. Versions follow `MAJOR.MINOR.PATCH`; while the major version is 0, anything can still change.
 
+## 0.1.1 · 2026-12-19
+
+- Admin: a message like "Saved." now shows once, after the action, instead of on every page until you sign out
+
 ## 0.1.0 · 2026-12-19
 
 First version.

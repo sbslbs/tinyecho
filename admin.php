@@ -252,9 +252,8 @@ function nav(string $cur): void {
     foreach (['' => 'Shows', 'stats' => 'Stats', 'settings' => 'Settings'] as $k => $n)
         echo '<a href="admin.php' . ($k ? "?p=$k" : '') . '"' . ($cur === $k ? ' aria-current="page"' : '') . '>' . $n . '</a>';
     echo '</nav></div></header>';
-    $f = (string)($_COOKIE['te_flash'] ?? '');
+    $f = $GLOBALS['flash'];
     if ($f !== '') {
-        setcookie('te_flash', '', ['expires' => 1, 'path' => base_path()]);
         $bad = str_starts_with($f, '!');
         echo '<div class="wrap"><p class="flash' . ($bad ? ' bad' : '') . '" role="status">' . h(ltrim($f, '!')) . '</p></div>';
     }
@@ -280,6 +279,9 @@ function ep_state(array $e): array {
 
 /* ---------- pages ---------- */
 $p = (string)($_GET['p'] ?? '');
+// read the message from the last action once, and clear it before any output (a cookie can't be cleared after that)
+$flash = (string)($_COOKIE['te_flash'] ?? '');
+if ($flash !== '') setcookie('te_flash', '', ['expires' => 1, 'path' => base_path(), 'httponly' => true, 'samesite' => 'Lax', 'secure' => is_https()]);
 head('tinyecho');
 nav(in_array($p, ['stats', 'settings'], true) ? $p : '');
 echo '<main class="wrap">';
