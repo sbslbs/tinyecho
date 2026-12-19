@@ -1,0 +1,12 @@
+# tinyecho: send every address that isn't a real file to index.php
+DirectoryIndex index.php
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [L,QSA]
+</IfModule>
+<IfModule mod_mime.c>
+AddType audio/mpeg .mp3
+AddType audio/mp4 .m4a
+</IfModule>
