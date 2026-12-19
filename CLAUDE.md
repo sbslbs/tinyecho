@@ -1,0 +1,45 @@
+# tinyecho: notes for working on this repository
+
+tinyecho is "a tiny podcast host for your own server": a small self-hosted PHP app (no framework, no database) that stores podcast episodes, builds the RSS feed for Apple Podcasts, Spotify and other apps, and serves simple public pages, an `episodes.json` per show and download stats. Video stays on YouTube or Spotify; episodes only link to it.
+
+## How we work
+
+- **Never push to `main` directly.** Work on a branch named `claude/<short-topic>` and open a pull request. The owner reviews and merges.
+- **Every app change that should reach users is a new version:**
+  1. Bump `VERSION` in `lib.php` (semantic versioning, still `0.x`: features → minor, fixes → patch).
+  2. Add an entry at the top of `CHANGELOG.md`.
+  3. Put short release notes (plain dashes, no heavy markdown, since they're shown inside the app) in the PR description, ready to paste into the GitHub release.
+  4. After merging, the owner creates a release tagged `vX.Y.Z` (never marked as pre-release). The in-app updater refuses releases whose tag doesn't match `VERSION`.
+- Docs-only changes (README, CHANGELOG, this file) need no version bump and no release.
+- **Removing or renaming a shipped file:** the updater only adds and replaces files, so add the old path to `RETIRED` in `lib.php`; the new version deletes it once after installing. Markdown files and dotfiles (like `.htaccess`) are never shipped by the updater.
+
+## Rules
+
+- **No personal data in the repository:** no real names, domains, email addresses, show names or anyone's personal interests, not even in placeholders, examples, defaults or tests. The repo is public. Use neutral examples (`YOUR-DOMAIN`, `myshow`, `yourname/tinyecho`).
+- **This also applies to commits and pull requests:** no links to Claude sessions or chats in commit messages or PR descriptions. A `Co-Authored-By: Claude` line is fine.
+- **`data/` is sacred:** it holds the password hash, shows, episodes and stats. Never commit it.
+- **`media/` holds the user's audio and cover art.** It's the only folder besides `data/` that the app writes to (besides the updater). It's public, so its `.htaccess` blocks scripts and uploads are checked by their first bytes, not their names. The updater never touches it.
+- **The feed must not break podcast apps:** a show's feed address and an episode's `guid` never change on their own. `podcast:guid` is fixed when a show is created. Check feed changes with `xmllint` and keep the Apple tags valid.
+- **Listeners' privacy:** download counting stores a daily-salted hash, never an IP address. Public pages load nothing from third parties except a YouTube embed (youtube-nocookie) when an episode has a video.
+- Keep it dependency-free: plain PHP 8.1+ (curl, mbstring, zip, gd's `getimagesize`), vanilla JS, plain CSS. No external fonts or scripts.
+
+## Structure
+
+| File | Purpose |
+|---|---|
+| `index.php` | Public router: start page, show and episode pages, `/SHOW/feed`, `/SHOW/episodes.json`, `/SHOW/play/ID.ext` (counts, then redirects to `media/`). Also the router for `php -S` |
+| `admin.php` | Login, server-rendered admin pages (`?p=`), form actions (`act`), chunked upload endpoint (`?a=chunk`) |
+| `cron.php` | Optional: cleans unfinished uploads, automatic updates (CLI or `?key=`) |
+| `lib.php` | Storage (`mutate()` with file lock), auth, CSRF, shows/episodes, uploads, feed builder, stats, updater |
+| `assets/admin.js` | Chunked uploader (reads the length in the browser), slug helper, copy and confirm |
+| `assets/admin.css`, `assets/site.css` | Admin and public styles (light and dark) |
+
+State lives in `data/state.php` (JSON behind a PHP exit guard): `shows` and `episodes` keyed by id. New fields need a default in `defaults()`, `show_defaults()` or `episode_defaults()`; `load_state()` merges defaults into older states. Stats live in `data/stats.php`.
+
+## Testing before a pull request
+
+- `php -l` on every PHP file and `node --check assets/admin.js`.
+- Run `php -S 127.0.0.1:8790 index.php` in the repo folder (`index.php` as router), set a password, create a show with a cover, upload an MP3 larger than 2 MB (to test several chunks), publish and schedule episodes, and click through admin and public pages with a headless browser (watch for page errors). Check the feed with `xmllint --noout`.
+- The built-in server doesn't read `.htaccess` and doesn't answer range requests; Apache does both. Say so in the PR when a change depends on them.
+- GitHub can't be reached from the build environment; say so when a change touches the updater, so the owner tests it on the server.
+- Delete the generated `data/` and `media/` afterwards.
