@@ -127,50 +127,122 @@
     });
   }
 
-  // Chapters: listen to the episode and mark the start of each part
-  const tool = $('[data-chap-tool]'), text = $('[data-chap-text]');
-  if (tool && text) {
-    const ui = $('[data-chap-ui]', tool), empty = $('[data-chap-empty]', tool), au = $('audio', tool), now = $('[data-chap-now]', tool), prev = $('[data-chap-preview]');
+  // Chapters: listen to the episode and mark the start of each part. Each chapter is a row that can be
+  // retitled, retimed or deleted; the hidden textarea (the form field) is rewritten from the rows.
+  const tool = $('[data-chap-tool]'), text = $('[data-chap-text]'), field = $('[data-chap-field]');
+  if (tool && text && field) {
+    const ui = $('[data-chap-ui]', tool), empty = $('[data-chap-empty]', tool), au = $('audio', tool), now = $('[data-chap-now]', tool);
+    const list = $('[data-chap-list]', field), none = $('[data-chap-none]', field), foot = $('[data-chap-foot]', field), modeBtn = $('[data-chap-mode]', field);
+    const undoBox = $('[data-chap-undo]', field), hint = $('[data-chap-hint]', field), textHint = $('[data-chap-texthint]', field);
     const fmt = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
-    const secs = t => t.split(':').reduce((a, n) => a * 60 + (+n), 0);
-    const LINE = /^\s*\(?((?:\d{1,2}:)?\d{1,2}:\d{2})\)?\s*[-–—:·]?\s*(.*)$/;
-    const use = src => { if (!src) return; au.src = src; ui.hidden = false; empty.hidden = true; };
-    use(tool.dataset.src);
-    document.addEventListener('te:audio', e => use(e.detail));
-    au.addEventListener('timeupdate', () => { now.textContent = fmt(au.currentTime); });
+    const LINE = /^\s*\(?((?:\d{1,2}:)?\d{1,2}:\d{2})\)?\s*[-–—:·]?\s*(.*?)\s*$/;
+    const secs = t => { const m = String(t).trim().match(/^(?:(\d{1,2}):)?(\d{1,3}):(\d{2})$/) || String(t).trim().match(/^()()(\d+)$/); if (!m) return null; return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + +m[3]; };
+    const ICON = {
+      play: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
+      pin: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 21s-6.5-6.1-6.5-11a6.5 6.5 0 0 1 13 0c0 4.9-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></svg>',
+      del: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+    };
+    let chs = [], hasAudio = false, textMode = false, lastDeleted = null, undoTimer = 0;
 
-    const lines = () => text.value.replace(/\r/g, '').split('\n');
-    function preview() {
-      prev.textContent = '';
-      lines().forEach(l => {
-        const m = l.match(LINE);
-        if (!m) return;
-        const li = document.createElement('li'), b = document.createElement('button');
-        b.type = 'button';
-        b.innerHTML = '<span></span>';
-        b.firstChild.textContent = m[1];
-        b.append(' ' + (m[2] || '(no title yet)'));
-        if (!m[2]) b.classList.add('untitled');
-        b.addEventListener('click', () => { if (ui.hidden) return; au.currentTime = secs(m[1]); au.play().catch(() => {}); });
-        li.append(b); prev.append(li);
+    const parse = t => t.replace(/\r/g, '').split('\n').map(l => {
+      const m = l.match(LINE); if (!m) return null;
+      let title = m[2], url = '';
+      const u = title.match(/\s(https?:\/\/\S+)$/) || title.match(/^(https?:\/\/\S+)$/);
+      if (u) { url = u[1]; title = title.slice(0, title.length - u[0].length).trim(); }
+      return { t: secs(m[1]), title, url };
+    }).filter(Boolean).sort((a, b) => a.t - b.t);
+    const write = () => { text.value = chs.map(c => (fmt(c.t) + ' ' + c.title + (c.url ? ' ' + c.url : '')).trimEnd()).join('\n'); };
+    const sortChs = () => chs.sort((a, b) => a.t - b.t);
+    const play = t => { if (!hasAudio) return; au.currentTime = t; au.play().catch(() => {}); };
+
+    function render(focus) {
+      // keep the caret where it was when the rows are redrawn (e.g. when the audio arrives while typing)
+      const act = document.activeElement, keep = act && list.contains(act) ? { c: act.closest('li').chapter, cls: act.className, a: act.selectionStart, b: act.selectionEnd } : null;
+      list.textContent = '';
+      list.hidden = textMode || !chs.length;
+      none.hidden = textMode || chs.length > 0;
+      chs.forEach(c => {
+        const li = document.createElement('li');
+        li.className = 'chap-row';
+        li.innerHTML = '<button type="button" class="chap-play" title="Listen from here">' + ICON.play + '</button>'
+          + '<input class="chap-time" aria-label="Start" autocomplete="off" spellcheck="false">'
+          + '<input class="chap-title" placeholder="Chapter title" aria-label="Title" maxlength="200" autocomplete="off">'
+          + '<button type="button" class="chap-icon" data-set title="Move to where the player is">' + ICON.pin + '</button>'
+          + '<button type="button" class="chap-icon chap-del" title="Delete chapter">' + ICON.del + '</button>';
+        const [bPlay, iTime, iTitle, bSet, bDel] = li.children;
+        iTime.value = fmt(c.t);
+        iTitle.value = c.title;
+        li.chapter = c;
+        bPlay.addEventListener('click', () => play(c.t));
+        iTitle.addEventListener('input', () => { c.title = iTitle.value; write(); });
+        iTitle.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); iTitle.blur(); } });
+        iTime.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); iTime.blur(); } });
+        iTime.addEventListener('change', () => {
+          const t = secs(iTime.value);
+          if (t === null) { iTime.value = fmt(c.t); return; }
+          c.t = t; sortChs(); write(); render();
+        });
+        bSet.addEventListener('click', () => { c.t = Math.floor(au.currentTime); sortChs(); write(); render(); flash(c); });
+        bDel.addEventListener('click', () => {
+          const i = chs.indexOf(c);
+          chs.splice(i, 1); write(); render();
+          lastDeleted = c; undoBox.hidden = false;
+          clearTimeout(undoTimer); undoTimer = setTimeout(() => { undoBox.hidden = true; lastDeleted = null; }, 8000);
+        });
+        list.append(li);
+        if (focus === c) iTitle.focus();
+        else if (keep && keep.c === c && !focus) { const el = li.querySelector('.' + keep.cls.split(' ')[0]); if (el) { el.focus(); if (el.setSelectionRange && keep.a !== null) el.setSelectionRange(keep.a, keep.b); } }
       });
+      list.classList.toggle('no-audio', !hasAudio);
+      mark();
     }
-    text.addEventListener('input', preview);
-    preview();
+    const flash = c => { const li = [...list.children].find(l => l.chapter === c); if (li) { li.classList.remove('hl'); void li.offsetWidth; li.classList.add('hl'); } };
+    function mark() {
+      const t = au.currentTime || 0;
+      let cur = -1;
+      chs.forEach((c, i) => { if (c.t <= t) cur = i; });
+      [...list.children].forEach((li, i) => li.classList.toggle('now', hasAudio && i === cur && (!au.paused || t > 0)));
+    }
+    function add(t) {
+      t = Math.floor(t);
+      let c = chs.find(x => x.t === t);
+      if (!c) { c = { t, title: '', url: '' }; chs.push(c); sortChs(); write(); }
+      render(c); flash(c);
+    }
+    function setMode(on) {
+      if (!on) { chs = parse(text.value); write(); }
+      textMode = on;
+      text.hidden = !on; textHint.hidden = !on; hint.hidden = on;
+      modeBtn.textContent = on ? 'Done' : 'Edit as text';
+      $('[data-chap-new]', field).hidden = on;
+      undoBox.hidden = true;
+      render();
+      if (on) text.focus();
+    }
 
-    $('[data-chap-add]', tool).addEventListener('click', () => {
-      const t = Math.floor(au.currentTime), stamp = fmt(t);
-      const ls = lines().filter((l, i, a) => l.trim() !== '' || i < a.length - 1);
-      // keep the list in time order: insert before the first later chapter
-      let at = ls.length;
-      for (let i = 0; i < ls.length; i++) { const m = ls[i].match(LINE); if (m && secs(m[1]) > t) { at = i; break; } }
-      ls.splice(at, 0, stamp + ' ');
-      text.value = ls.join('\n');
-      const pos = ls.slice(0, at + 1).join('\n').length;
-      text.focus();
-      text.setSelectionRange(pos, pos);
-      preview();
+    undoBox.querySelector('button').addEventListener('click', () => {
+      if (lastDeleted) { chs.push(lastDeleted); sortChs(); write(); render(); flash(lastDeleted); lastDeleted = null; }
+      undoBox.hidden = true;
     });
-    tool.querySelectorAll('[data-chap-skip]').forEach(b => b.addEventListener('click', () => { au.currentTime = Math.max(0, au.currentTime + +b.dataset.chapSkip); }));
+    modeBtn.addEventListener('click', () => setMode(!textMode));
+    $('[data-chap-new]', field).addEventListener('click', () => add(hasAudio ? au.currentTime : (chs.length ? chs[chs.length - 1].t + 60 : 0)));
+    // the server reads the textarea; make sure text edits are taken in when saving straight from text mode
+    text.form && text.form.addEventListener('submit', () => { if (textMode) { chs = parse(text.value); write(); } });
+
+    const use = src => { if (!src) return; au.src = src; ui.hidden = false; empty.hidden = true; hasAudio = true; render(); };
+    chs = parse(text.value);
+    if (text.value.trim() !== '') write();
+    foot.hidden = false; text.hidden = true;
+    use(tool.dataset.src);
+    render();
+    document.addEventListener('te:audio', e => use(e.detail));
+    const pinTips = () => list.querySelectorAll('[data-set]').forEach(b => { b.title = 'Move this chapter to ' + fmt(au.currentTime) + ', where the player is'; });
+    au.addEventListener('timeupdate', () => { now.textContent = fmt(au.currentTime); mark(); pinTips(); });
+    au.addEventListener('seeked', mark);
+    $('[data-chap-add]', tool).addEventListener('click', () => add(au.currentTime));
+    tool.querySelectorAll('[data-chap-skip]').forEach(b => b.addEventListener('click', () => {
+      au.currentTime = Math.min(au.duration || Infinity, Math.max(0, au.currentTime + +b.dataset.chapSkip));
+      now.textContent = fmt(au.currentTime);
+    }));
   }
 })();

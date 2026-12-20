@@ -11,7 +11,7 @@ Early and changing. See [CHANGELOG.md](CHANGELOG.md) for what's new in each vers
 ## Features
 
 - **Shows and episodes:** one or more shows, each with its own feed. Episodes have show notes (with a little Markdown), numbers, seasons, trailers and bonus episodes, their own artwork if you like
-- **Chapters and transcripts:** mark chapters while you listen to the episode in the admin area, or write simple "12:34 Title" lines; transcripts as .vtt or .srt files. Apps show both, and your player shows chapter marks, the current chapter and buttons to skip between them
+- **Chapters and transcripts:** mark chapters while you listen to the episode in the admin area (each chapter a row you can rename, retime or delete), or paste simple "12:34 Title" lines; transcripts as .vtt or .srt files. Apps show both, and your player shows chapter marks, the current chapter and buttons to skip between them
 - **Faster updates:** after publishing, tinyecho tells WebSub and the Podcast Index, so supporting apps show new episodes within minutes
 - **Big uploads:** audio is uploaded in small pieces, so hour-long episodes get past your host's upload limit. The length is read in the browser
 - **Scheduling:** set a date in the future and the episode appears on its own. No cron job needed

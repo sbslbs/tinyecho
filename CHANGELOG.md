@@ -4,7 +4,7 @@ All notable changes to tinyecho. Versions follow `MAJOR.MINOR.PATCH`; while the 
 
 ## 0.4.0 · 2026-12-20
 
-- Mark chapters while you listen: the episode page in the admin area has a player and an Add chapter button that puts the current time into the list, in order, ready for the title. Click a chapter below the list to listen from there
+- Mark chapters while you listen: the episode page in the admin area has a player with an Add chapter button and −5/−1/+1/+5 second steps. Each chapter is its own row: rename it, change its time, move it to where the player is, play from it or delete it (with undo). Edit as text still lets you paste a list
 - The player on your pages shows chapters: marks on the progress bar, the current chapter's title, and buttons to jump to the previous or next chapter. The chapter list on the episode page highlights the one playing
 
 ## 0.3.0 · 2026-12-20
