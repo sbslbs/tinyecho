@@ -7,6 +7,9 @@
   audio.preload = 'none';
   const toggleBtn = bar.querySelector('[data-toggle]'), title = bar.querySelector('[data-title]');
   const seek = bar.querySelector('[data-seek]'), time = bar.querySelector('[data-time]');
+  const chapLine = bar.querySelector('[data-chapter]'), marks = bar.querySelector('[data-marks]'), chapBtns = [...bar.querySelectorAll('[data-chap]')];
+  const listBtns = [...document.querySelectorAll('.chapters [data-at]')];
+  let chapters = [], marksFor = -1;
   const items = [...document.querySelectorAll('[data-src]')];
   let cur = null, dragging = false;
 
@@ -17,12 +20,32 @@
   };
   const duration = () => (isFinite(audio.duration) && audio.duration > 0) ? audio.duration : +(cur && cur.dataset.dur || 0);
 
+  // the chapter playing at time t (index into chapters, or -1)
+  const chapterAt = t => { let i = -1; chapters.forEach((c, j) => { if (c[0] <= t + 0.5) i = j; }); return i; };
+
+  function drawMarks(d) {
+    if (!marks || marksFor === d) return;
+    marksFor = d;
+    marks.textContent = '';
+    if (!d) return;
+    chapters.forEach(c => {
+      if (c[0] <= 0 || c[0] >= d) return;
+      const m = document.createElement('i');
+      m.style.left = (c[0] / d * 100) + '%';
+      marks.append(m);
+    });
+  }
+
   function paint() {
     const d = duration(), t = dragging ? +seek.value : audio.currentTime;
     seek.max = Math.round(d) || 0;
     if (!dragging) seek.value = Math.floor(audio.currentTime);
     seek.style.setProperty('--p', d ? (t / d * 100) + '%' : '0%');
     time.textContent = fmt(t) + ' / ' + fmt(d);
+    drawMarks(d);
+    const i = chapterAt(t);
+    if (chapLine) { chapLine.hidden = i < 0; chapLine.textContent = i >= 0 ? chapters[i][1] : ''; }
+    listBtns.forEach(b => b.classList.toggle('now', i >= 0 && +b.dataset.at === chapters[i][0]));
   }
 
   function sync() {
@@ -37,6 +60,9 @@
     el.classList.add('on');
     if (audio.dataset.src !== el.dataset.src) { audio.src = el.dataset.src; audio.dataset.src = el.dataset.src; }
     title.textContent = el.dataset.title || '';
+    try { chapters = JSON.parse(el.dataset.chapters || '[]'); } catch (_) { chapters = []; }
+    marksFor = -1;
+    chapBtns.forEach(b => { b.hidden = chapters.length < 2; });
     bar.hidden = false;
     document.body.classList.add('has-player');
     if (play) audio.play().catch(() => {});
@@ -53,6 +79,15 @@
   bar.querySelectorAll('[data-skip]').forEach(b => b.addEventListener('click', () => {
     if (!cur) return;
     audio.currentTime = Math.max(0, Math.min(duration() || 1e9, audio.currentTime + +b.dataset.skip));
+    paint();
+  }));
+  chapBtns.forEach(b => b.addEventListener('click', () => {
+    if (!cur || !chapters.length) return;
+    const t = audio.currentTime, i = chapterAt(t), dir = +b.dataset.chap;
+    // back: to the start of this chapter, or the one before if we're right at its start
+    const target = dir > 0 ? chapters[i + 1] : (i >= 0 && t - chapters[i][0] > 3 ? chapters[i] : chapters[Math.max(0, i - 1)]);
+    if (!target) return;
+    audio.currentTime = target[0];
     paint();
   }));
   seek.addEventListener('input', () => { dragging = true; paint(); });
