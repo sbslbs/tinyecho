@@ -92,15 +92,28 @@ function ep_meta(array $e, bool $long = true): string {
 }
 
 /** A play button that the shared player picks up. */
+/** What the shared player needs to know about an episode, as data attributes. */
+function play_data(array $sh, array $e): string {
+    $ch = array_map(fn($c) => [$c['start'], $c['title']], parse_chapters($e['chapters']));
+    return 'data-src="' . h(play_url($sh, $e)) . '" data-title="' . h($e['title']) . '" data-meta="' . h(ep_meta($e, false)) . '" data-dur="' . (int)($e['audio']['duration'] ?? 0) . '"'
+        . ($ch ? ' data-chapters="' . h(json_encode($ch, JSON_UNESCAPED_UNICODE)) . '"' : '');
+}
+
 function play_button(array $sh, array $e, string $class = 'play'): string {
-    return '<button type="button" class="' . $class . '" data-src="' . h(play_url($sh, $e)) . '" data-title="' . h($e['title']) . '" data-meta="' . h(ep_meta($e, false)) . '" data-dur="' . (int)($e['audio']['duration'] ?? 0) . '" aria-label="Play ' . h($e['title']) . '">' . ICON_PLAY . '</button>';
+    return '<button type="button" class="' . $class . '" ' . play_data($sh, $e) . ' aria-label="Play ' . h($e['title']) . '">' . ICON_PLAY . '</button>';
 }
 
 function player_bar(string $class, bool $preselect = false): string {
+    $prev = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zM19 5.5v13L9.5 12z"/></svg>';
+    $next = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM5 5.5v13L14.5 12z"/></svg>';
     return '<div class="player ' . $class . '" data-player' . ($preselect ? ' data-preselect' : ' hidden') . '>'
         . '<button type="button" class="play big" data-toggle aria-label="Play or pause">' . ICON_PLAY . '</button>'
-        . '<div class="pl-body"><div class="pl-title" data-title></div><input type="range" min="0" max="0" step="1" value="0" data-seek aria-label="Position">'
-        . '<div class="pl-row"><span data-time>0:00</span><span class="pl-skip"><button type="button" data-skip="-15" aria-label="Back 15 seconds">−15</button><button type="button" data-skip="30" aria-label="Forward 30 seconds">+30</button></span></div></div></div>';
+        . '<div class="pl-body"><div class="pl-title" data-title></div><div class="pl-ch" data-chapter hidden></div>'
+        . '<div class="pl-track"><input type="range" min="0" max="0" step="1" value="0" data-seek aria-label="Position"><div class="pl-marks" data-marks aria-hidden="true"></div></div>'
+        . '<div class="pl-row"><span data-time>0:00</span><span class="pl-skip">'
+        . '<button type="button" class="pl-chap" data-chap="-1" aria-label="Previous chapter" hidden>' . $prev . '</button>'
+        . '<button type="button" data-skip="-15" aria-label="Back 15 seconds">−15</button><button type="button" data-skip="30" aria-label="Forward 30 seconds">+30</button>'
+        . '<button type="button" class="pl-chap" data-chap="1" aria-label="Next chapter" hidden>' . $next . '</button></span></div></div></div>';
 }
 
 /** Buttons for podcast apps. Apple, Spotify and YouTube when the show has links; the rest subscribe straight from the feed. */
@@ -220,7 +233,7 @@ if ($sub === 'embed' && count($parts) <= 3) {
     echo '</div></div>';
     if (!$one && count($list) > 1) {
         echo '<ol class="em-list">';
-        foreach ($list as $e) echo '<li><button type="button" data-src="' . h(play_url($sh, $e)) . '" data-title="' . h($e['title']) . '" data-meta="' . h(ep_meta($e, false)) . '" data-dur="' . (int)($e['audio']['duration'] ?? 0) . '">'
+        foreach ($list as $e) echo '<li><button type="button" ' . play_data($sh, $e) . '>'
             . '<span class="em-t">' . h($e['title']) . '</span><span class="em-d">' . h(((int)($e['audio']['duration'] ?? 0)) ? fmt_dur((int)$e['audio']['duration']) : '') . '</span></button></li>';
         echo '</ol>';
     } elseif ($first) {

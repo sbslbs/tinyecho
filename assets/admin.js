@@ -85,8 +85,9 @@
       // read the length in the browser, no server tools needed
       const url = URL.createObjectURL(f), a = new Audio();
       a.preload = 'metadata';
-      a.addEventListener('loadedmetadata', () => { if (isFinite(a.duration) && a.duration > 0) dur.value = fmt(Math.round(a.duration)); URL.revokeObjectURL(url); });
+      a.addEventListener('loadedmetadata', () => { if (isFinite(a.duration) && a.duration > 0) dur.value = fmt(Math.round(a.duration)); });
       a.src = url;
+      document.dispatchEvent(new CustomEvent('te:audio', { detail: url }));   // the chapter tool can play the new file right away
 
       const id = randId(), total = Math.max(1, Math.ceil(f.size / CHUNK));
       busy = true; token.value = ''; submit.disabled = true; input.disabled = true;
@@ -124,5 +125,52 @@
         busy = false; submit.disabled = false; input.disabled = false;
       }
     });
+  }
+
+  // Chapters: listen to the episode and mark the start of each part
+  const tool = $('[data-chap-tool]'), text = $('[data-chap-text]');
+  if (tool && text) {
+    const ui = $('[data-chap-ui]', tool), empty = $('[data-chap-empty]', tool), au = $('audio', tool), now = $('[data-chap-now]', tool), prev = $('[data-chap-preview]');
+    const fmt = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+    const secs = t => t.split(':').reduce((a, n) => a * 60 + (+n), 0);
+    const LINE = /^\s*\(?((?:\d{1,2}:)?\d{1,2}:\d{2})\)?\s*[-–—:·]?\s*(.*)$/;
+    const use = src => { if (!src) return; au.src = src; ui.hidden = false; empty.hidden = true; };
+    use(tool.dataset.src);
+    document.addEventListener('te:audio', e => use(e.detail));
+    au.addEventListener('timeupdate', () => { now.textContent = fmt(au.currentTime); });
+
+    const lines = () => text.value.replace(/\r/g, '').split('\n');
+    function preview() {
+      prev.textContent = '';
+      lines().forEach(l => {
+        const m = l.match(LINE);
+        if (!m) return;
+        const li = document.createElement('li'), b = document.createElement('button');
+        b.type = 'button';
+        b.innerHTML = '<span></span>';
+        b.firstChild.textContent = m[1];
+        b.append(' ' + (m[2] || '(no title yet)'));
+        if (!m[2]) b.classList.add('untitled');
+        b.addEventListener('click', () => { if (ui.hidden) return; au.currentTime = secs(m[1]); au.play().catch(() => {}); });
+        li.append(b); prev.append(li);
+      });
+    }
+    text.addEventListener('input', preview);
+    preview();
+
+    $('[data-chap-add]', tool).addEventListener('click', () => {
+      const t = Math.floor(au.currentTime), stamp = fmt(t);
+      const ls = lines().filter((l, i, a) => l.trim() !== '' || i < a.length - 1);
+      // keep the list in time order: insert before the first later chapter
+      let at = ls.length;
+      for (let i = 0; i < ls.length; i++) { const m = ls[i].match(LINE); if (m && secs(m[1]) > t) { at = i; break; } }
+      ls.splice(at, 0, stamp + ' ');
+      text.value = ls.join('\n');
+      const pos = ls.slice(0, at + 1).join('\n').length;
+      text.focus();
+      text.setSelectionRange(pos, pos);
+      preview();
+    });
+    tool.querySelectorAll('[data-chap-skip]').forEach(b => b.addEventListener('click', () => { au.currentTime = Math.max(0, au.currentTime + +b.dataset.chapSkip); }));
   }
 })();

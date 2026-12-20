@@ -168,3 +168,15 @@ header.show.with-banner .cover { border: 4px solid var(--bg); }
 .desc ul, .desc ol { padding-left: 1.3em; }
 .desc code { font-size: .9em; background: var(--card); padding: 1px 5px; border-radius: 5px; }
 .chip.fund { border-style: dashed; }
+
+/* 0.4.0: chapters in the player */
+.pl-ch { font-size: .85rem; color: var(--accent); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.pl-track { position: relative; }
+.pl-marks { position: absolute; left: 7px; right: 7px; top: 50%; height: 4px; margin-top: -1px; transform: translateY(-50%); pointer-events: none; }
+.pl-marks i { position: absolute; top: -1px; width: 3px; height: 6px; margin-left: -1.5px; background: var(--bg); border-radius: 1px; }
+.player.inline .pl-marks i { background: var(--card); }
+.pl-chap { display: inline-grid; place-items: center; }
+.pl-chap svg { width: 14px; height: 14px; }
+.pl-chap[hidden] { display: none; }
+.chapters button.now { color: var(--accent); font-weight: 600; }
+.chapters button.now .t { color: var(--accent); }

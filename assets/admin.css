@@ -194,3 +194,15 @@ details.share p { margin: 6px 0 0; }
 .thumb.wide { width: 210px; height: 70px; }
 .thumb.small { width: 48px; height: 48px; }
 .field > span:empty { display: none; }
+
+/* 0.4.0: chapter tool */
+.chap-tool { margin: 0 0 14px; padding: 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); }
+.chap-tool p { margin: 0; }
+.chap-tool audio { width: 100%; display: block; }
+.chap-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+.chap-actions [data-chap-now] { font-variant-numeric: tabular-nums; }
+.chap-preview { list-style: none; padding: 0; margin: -6px 0 16px; display: grid; gap: 2px; }
+.chap-preview button { width: 100%; display: flex; gap: 10px; text-align: left; padding: 6px 10px; border-radius: 8px; border: 0; background: transparent; font-weight: 400; justify-content: flex-start; white-space: normal; }
+.chap-preview button:hover { background: var(--bg); color: var(--accent); }
+.chap-preview button span { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 52px; }
+.chap-preview .untitled { color: var(--muted); font-style: italic; }

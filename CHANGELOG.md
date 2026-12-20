@@ -2,6 +2,11 @@
 
 All notable changes to tinyecho. Versions follow `MAJOR.MINOR.PATCH`; while the major version is 0, anything can still change.
 
+## 0.4.0 · 2026-12-20
+
+- Mark chapters while you listen: the episode page in the admin area has a player and an Add chapter button that puts the current time into the list, in order, ready for the title. Click a chapter below the list to listen from there
+- The player on your pages shows chapters: marks on the progress bar, the current chapter's title, and buttons to jump to the previous or next chapter. The chapter list on the episode page highlights the one playing
+
 ## 0.3.0 · 2026-12-20
 
 - New logo: "tiny" in the highlight color, the echo thinning out letter by letter
